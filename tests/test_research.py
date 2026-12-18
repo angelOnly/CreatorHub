@@ -89,6 +89,7 @@ class ResearchTests(IsolatedAsyncioTestCase):
             for index, text in ((0, "原始逐字稿结尾"), (2, "另一平台的逐字稿")):
                 session.add(ContentTranscript(source_kind="monitor", source_id=works[index].id,
                                              status="done", extract_source="asr_api", raw_transcript=text,
+                                             corrected_transcript=text,
                                              structured_json='{"comment_digest":"排除项"}'))
             for index, hours in enumerate((30, 24, 11, 6, 3, 1, 0)):
                 session.add(BenchmarkMetricSnapshot(content_id=works[0].id,
@@ -121,14 +122,22 @@ class ResearchTests(IsolatedAsyncioTestCase):
         with patch.dict("os.environ", {"DEEPSEEK_API_KEY": ""}):
             seed_research_model()
             info = (await self.client.get("/api/research/model")).json()
-            self.assertEqual(info["route"]["model"], "deepseek-v4-flash")
+            self.assertEqual(info["model"], "deepseek-v4-flash")
+            body = {"model": info["model"], "base_url": info["base_url"]}
             self.assertFalse(info["key_set"])
-            self.assertIn("API Key", (await self.client.post("/api/research/model/test")).json()["detail"])
-            saved = await self.client.put("/api/research/model/key", json={
-                "channel_id":info["route"]["channel_id"], "api_key":"test-credential-never-returned",
+            self.assertIn("API Key", (await self.client.post("/api/research/model/test", json=body)).json()["detail"])
+            saved = await self.client.put("/api/research/model", json={
+                **body, "api_key":"test-credential-never-returned",
             })
             self.assertTrue(saved.json()["key_set"], saved.text)
             self.assertNotIn("test-credential-never-returned", saved.text)
+            changed = {**body, "base_url": "https://other.example", "model": "other"}
+            for method, path in [("post", "/test"), ("put", "")]:
+                res = await getattr(self.client, method)("/api/research/model" + path, json=changed)
+                self.assertIn("重新填写", res.json()["detail"])
+            self.assertEqual(read_model_config().model, body["model"])
+            saved = await self.client.put("/api/research/model", json={**body, "model": "new-model"})
+            self.assertEqual(saved.json()["model"], "new-model")
             seed_research_model()
             self.assertEqual(resolve_model(read_model_config()).api_key, "test-credential-never-returned")
 
@@ -284,6 +293,32 @@ class ResearchTests(IsolatedAsyncioTestCase):
             self.assertEqual(done["counts"]["excluded"]["missing_media"], 1)
             call.assert_not_called()
 
+    async def test_old_transcript_can_retry_correction_without_overwriting_analysis(self):
+        from app.transcript import pipeline
+        self.seed()
+        with get_session() as session:
+            old = session.get(ContentTranscript, 1)
+            old.corrected_transcript = ""
+            old.polished_text = "原有分析"
+            old.analysis_preset = "viral_breakdown"
+            old.structured_json = '{"summary":"原有摘要"}'
+            session.add(old)
+            session.commit()
+        with patch.object(pipeline, "proofread_transcript", side_effect=ValueError("模型不可用")):
+            first = pipeline.enqueue_extract(source_kind="monitor", source_id=1, raw_only=True)
+            failed = await pipeline.wait_for_extract(first["transcript"]["id"])
+            self.assertEqual(failed.status, "failed")
+            self.assertEqual(failed.raw_transcript, "原始逐字稿结尾")
+            self.assertEqual(failed.error, "模型不可用")
+        with patch.object(pipeline, "proofread_transcript", return_value=("修正后的简体逐字稿", "test")):
+            second = pipeline.enqueue_extract(source_kind="monitor", source_id=1, raw_only=True)
+            result = await pipeline.wait_for_extract(second["transcript"]["id"])
+        self.assertEqual(result.status, "done")
+        self.assertEqual(result.corrected_transcript, "修正后的简体逐字稿")
+        self.assertEqual(result.polished_text, "原有分析")
+        self.assertEqual(result.analysis_preset, "viral_breakdown")
+        self.assertEqual(json.loads(result.structured_json)["summary"], "原有摘要")
+
     async def test_selection_uses_ready_material_without_waiting_for_transcription(self):
         self.seed()
         self.configure_model()
@@ -352,6 +387,7 @@ class ResearchTests(IsolatedAsyncioTestCase):
             patch.object(pipeline, "extract_and_slice_audio", return_value=(chunks, 3, True)),
             patch.object(pipeline, "resolve_runtime_asr", return_value=asr),
             patch.object(pipeline, "transcribe_audio_chunks", return_value={"text": "较长的原文" * 550}) as speech,
+            patch.object(pipeline, "proofread_transcript", return_value=("较长的原文" * 550, "test-model")) as correct,
             patch.object(pipeline, "resolve_runtime_vision", side_effect=AssertionError("不应使用视觉")),
             patch.object(pipeline, "resolve_runtime_llm", side_effect=AssertionError("不应逐条分析")),
             patch.object(research_runtime.ModelSession, "complete", new=simulate),
@@ -378,6 +414,7 @@ class ResearchTests(IsolatedAsyncioTestCase):
                 prepared = session.exec(select(ContentTranscript).where(ContentTranscript.source_id == record_id)).one()
                 transcript_id = prepared.id
             self.assertTrue((await pipeline.wait_for_extract(transcript_id)).raw_transcript)
+            correct.assert_awaited_once()
             self.assertEqual((await self.client.get("/api/research/materials")).json()["ready"], 2)
             self.assertEqual(phases, [])
             response = await self.client.post("/api/topic-runs", json={"request_id": "prepared"})

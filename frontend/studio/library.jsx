@@ -399,12 +399,15 @@ function WorkDetail({record, own, close}) {
         embed && <iframe className="detail-embed" title="抖音作品播放器" src={embed} allowFullScreen/>}
       <div><h3>发布文案</h3><p className="extract">{data?.description || record.desc || "未取得"}</p></div>
       {!own && record.media_type === "video" && <div className="col"><div className="row"><h3>逐字稿</h3>
+        {data?.transcript && !data?.transcript_corrected && !extracting && <Action onClick={extract}>纠错并转简体</Action>}
         {!data?.transcript && !extracting && data?.local_video && <Action onClick={extract}>提取逐字稿</Action>}
         {!data?.transcript && !extracting && data && !data.local_video && !trackingDownload &&
           <Action onClick={download} disabled={retryingDownload}>
             {data.media_status === "failed" ? "重试下载视频" : "下载视频"}
           </Action>}
-      </div><p className="extract">{data?.transcript || (extracting ? "正在提取…" :
+      </div>{data?.transcript && <small>{data.transcript_corrected ? "模型已纠错" : "原始转写，尚未纠错"}{extracting ? " · 正在纠错…" : ""}</small>}
+      {status === "failed" && data?.transcript_error && <Alert error={data.transcript_error}/>}
+      <p className="extract">{data?.transcript || (extracting ? "正在提取…" :
         trackingDownload ? "正在等待视频下载完成…" :
         data && !data.local_video ? data.media_error || "需要先下载视频才能提取逐字稿" :
         status === "failed" ? data?.transcript_error || "提取失败，可重试。" : "尚无逐字稿")}</p></div>}

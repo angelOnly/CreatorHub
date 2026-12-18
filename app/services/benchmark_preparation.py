@@ -27,7 +27,7 @@ def preparation_status():
 def prepare_benchmarks(engine):
     with get_session() as session:
         eligible, _, _ = selection_inputs(session, datetime.utcnow())
-        pending = [(record, target) for record, target, transcript in eligible
+        pending = [(record, target, transcript) for record, target, transcript in eligible
                    if (transcript is None or transcript.status == "done")
                    and preparation_gap(record, transcript) not in {None, "download_failed", "downloading_media"}]
     if not pending:
@@ -40,9 +40,9 @@ def prepare_benchmarks(engine):
 
     download_ids = []
     account_gate = {}
-    for record, target in pending:
-        if resolve_record_local_files("monitor", record):
-            if asr_available:
+    for record, target, transcript in pending:
+        if (transcript and transcript.raw_transcript) or resolve_record_local_files("monitor", record):
+            if (transcript and transcript.raw_transcript) or asr_available:
                 try:
                     enqueue_extract(source_kind="monitor", source_id=record.id, include_comments=False, raw_only=True)
                 except (ValueError, MediaPrepError) as exc:

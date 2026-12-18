@@ -24,10 +24,18 @@ section+section{border-top:1px solid var(--border);margin-top:20px;padding-top:2
 .account .name small{display:block;white-space:normal}
 .account:disabled{opacity:1;background:#f7f9f8;color:var(--mut)}
 .verification-row{display:grid;gap:8px}
-.studio-model-advanced summary{cursor:pointer;margin-bottom:10px}
-.studio-model-connection{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:0}
-.studio-model-connection dt{color:var(--muted)}
-.studio-model-connection dd{margin:0;overflow-wrap:anywhere}
+.model-page{width:min(680px,100%);margin:clamp(16px,3vh,60px) auto;display:block}
+ .model-page h1{font-size:26px;margin:0 0 20px}
+ .model-page form{background:white;border-radius:18px;border:1px solid var(--border);padding:clamp(18px,4vw,36px);box-shadow:0 8px 30px #173f3206}
+ .model-page h2{font-size:19px;margin:0;display:flex;align-items:center;gap:10px}
+ .model-page h2 svg{color:var(--accent);width:24px;height:24px}
+ .model-page p{color:var(--muted);margin:7px 0 24px}
+ .model-page label{display:grid;gap:7px;font-weight:600;margin:18px 0}
+ .model-page input{width:100%;height:44px;border:1px solid #cedbd7;padding:0 13px;border-radius:9px;font-weight:400}
+ .model-page .controls{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:22px;margin-top:26px}
+ .model-page .controls button{padding:10px 20px;border-radius:9px;border:1px solid var(--border)}
+ .model-page output{margin-right:auto;color:var(--accent);align-self:center}
+ .model-page small{display:block;text-align:center;margin-top:16px;color:var(--muted)}
 .account b{font-size:13px;min-width:43px}.account small{margin-left:auto}
 .check{width:17px;height:17px;border-radius:5px;border:1px solid #ccd7d3;background:white;display:grid;place-items:center;flex:none}
 .selected .check{background:var(--accent);color:white;border-color:transparent}.check svg{width:13px;height:13px;stroke-width:3}

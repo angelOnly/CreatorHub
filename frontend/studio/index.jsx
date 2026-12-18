@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { AgentAssistant } from "../agent";
 import { ResearchPanel } from "../research";
 import { DraftEditor, DraftShelf } from "./drafts";
 import { Accounts, Login, Records, Sources, Works } from "./library";
@@ -13,7 +12,7 @@ const sections = {
   benchmark: [["sources","账号管理"],["bench-works","对标作品"],["research","生成选题"],["topics","选题库"]],
   account: [["accounts","账号管理"],["own-works","我的作品"],["position","账号定位"]],
 };
-const validRoutes = new Set(["drafts","records",...Object.values(sections).flat().map(row=>row[0])]);
+const validRoutes = new Set(["drafts","records","settings",...Object.values(sections).flat().map(row=>row[0])]);
 const sectionOf = route => sections.benchmark.some(([id]) => route === id) ? "benchmark" :
   sections.account.some(([id]) => route === id) ? "account" : "drafts";
 
@@ -65,7 +64,6 @@ function Studio({user}) {
   const [sourceRev,setSourceRev] = useState(0);
   const [login,setLogin] = useState(null);
   const [startSource,setStartSource] = useState(false);
-  const [settings,setSettings] = useState(null);
   const [help,setHelp] = useState(false);
   const [benchFilter,setBenchFilter] = useState("");
   const [ownFilter,setOwnFilter] = useState("");
@@ -74,6 +72,8 @@ function Studio({user}) {
   const [creating,setCreating] = useState(false);
   const [collectionRev,setCollectionRev] = useState(0);
   const [submittingCollection,setSubmittingCollection] = useState(false);
+  const [settingsDirty,setSettingsDirty] = useState(false);
+  const markSettingsDirty = value => setSettingsDirty(value);
   const accounts = useResource("/api/accounts",accountRev);
   const risks = useResource("/api/risk-control/accounts",accountRev,12000);
   const sources = useResource("/api/monitors",sourceRev,12000);
@@ -103,6 +103,9 @@ function Studio({user}) {
     };
   },[]);
   function go(route, id = null) {
+    if (here.route === "settings" && settingsDirty && route !== "settings" &&
+        !window.confirm("模型设置尚未保存，确定放弃修改？")) return;
+    if (route !== "settings") markSettingsDirty(false);
     const url = new URL(location.href);
     if (id) url.searchParams.set("item",id);
     else url.searchParams.delete("item");
@@ -137,14 +140,14 @@ function Studio({user}) {
       <button className="brand flex" type="button" onClick={()=>go("drafts")}><I name="brand"/>CreatorHub</button>
       <nav id="nav" aria-label="主导航">
         {[["drafts","drafts","captions","草稿箱"],["benchmark","sources","search","对标账号"],["account","accounts","user","我的账号"]]
-          .map(([id,route,icon,name])=><Action key={id} className={parent===id && here.route!=="records" ? "active" : ""}
-            aria-current={parent===id && here.route!=="records" ? "page" : undefined} onClick={()=>go(route)} icon={icon}>{name}</Action>)}
+          .map(([id,route,icon,name])=><Action key={id} className={parent===id && !["records","settings"].includes(here.route) ? "active" : ""}
+            aria-current={parent===id && !["records","settings"].includes(here.route) ? "page" : undefined} onClick={()=>go(route)} icon={icon}>{name}</Action>)}
       </nav>
       <div className="flex rightHead">
         <Action className="history" icon="clock" onClick={()=>go("records")}><span>发布记录</span></Action>
-        <Action className="history" onClick={()=>setSettings("research")}>设置</Action>
         <details className="studio-menu"><summary id="identity" aria-label={user.name + "的工作台菜单"}>{user.name} <I name="user"/></summary>
           <div className="studio-menu-content">
+            <Action onClick={event=>{event.currentTarget.closest("details").open=false;go("settings");}}>设置</Action>
             <Action onClick={()=>setHelp(true)}>接入说明</Action>
             {user.id === 1 && <Action onClick={()=>setAddingUser(true)}>添加用户</Action>}
             <Action onClick={()=>logout().catch(err=>setFailure(err.message))}>退出登录</Action></div>
@@ -160,7 +163,7 @@ function Studio({user}) {
       }}/> : <main id="desk"><Alert error={detail.error}/>{detail.error ?
       <Action onClick={()=>go("drafts")}>返回草稿箱</Action> : <p role="status">正在读取草稿…</p>}</main>) :
       <main id="desk">
-        {here.route!=="records" && sections[parent] && <div className="row tabBar">
+        {here.route!=="records" && here.route!=="settings" && sections[parent] && <div className="row tabBar">
           <Tabs choices={sections[parent]} value={here.route} set={route=>go(route)}/>{right}
         </div>}
         <Alert error={failure || accounts.error || risks.error || (parent==="benchmark" ? sources.error || collection.error : "")}/>
@@ -174,11 +177,12 @@ function Studio({user}) {
           filter={benchFilter} setFilter={setBenchFilter} onTopics={()=>go("research")} onSources={()=>go("sources")}
           riskByAccount={riskByAccount} collection={collection.data}/>}
         {(here.route==="research" || here.route==="topics") && <ResearchPanel section={here.route==="topics" ? "library" : "generate"}
-          openSettings={()=>setSettings("research")}/>}
+          openSettings={()=>go("settings")}/>}
         {here.route==="accounts" && <Accounts rows={accountRows} works={id=>{setOwnFilter(String(id));go("own-works");}}
           benchmarks={()=>go("sources")} login={setLogin} riskByAccount={riskByAccount} refreshRisk={refreshRisk}/>}
         {here.route==="own-works" && <Works own accounts={accountRows} sources={sourceRows} filter={ownFilter} setFilter={setOwnFilter}/>}
         {here.route==="position" && <Profile/>}
+        {here.route==="settings" && <StudioSettings dirtyChanged={markSettingsDirty}/>}
         {here.route==="records" && <><div className="row tabBar"><h1>发布记录</h1><Action onClick={()=>go("drafts")}>返回草稿箱</Action></div>
           {notice && <p role="status" className="studio-notice">{notice}</p>}<Records accounts={accountRows}/></>}
       </main>}
@@ -186,8 +190,6 @@ function Studio({user}) {
     {addingUser && <Modal title="添加工作台用户" close={()=>setAddingUser(false)}>
       <Credentials kind="users" done={()=>{setAddingUser(false);setNotice("用户已创建");}}/></Modal>}
     {help && <ServiceHelp close={()=>setHelp(false)}/>}
-    {settings === "research" && <StudioSettings close={()=>setSettings(null)} manageChannels={()=>setSettings("channels")}/>}
-    {settings === "channels" && <AgentAssistant page={{platform:"",tab:"studio"}} settingsOnly onClose={()=>setSettings("research")}/>}
   </>;
 }
 

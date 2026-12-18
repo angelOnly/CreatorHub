@@ -8,9 +8,8 @@ from sqlalchemy import text
 from sqlmodel import select
 
 from ..agent import research_runtime as runtime
-from ..agent.config import SettingsUpdate, get_settings, list_channels, save_channel
 from ..agent.providers import ModelError, ModelSession
-from ..agent.research_config import ResearchModel, is_official_deepseek, read_model_config, resolve_model, save_model_config
+from ..agent.research_config import WorkspaceModel, is_official_deepseek, read_model_config, resolve_model, workspace_model
 from ..agent.research_tools import read_tool
 from ..db import get_session
 from ..models import AccountWork, AppSetting, ContentRecord, DouyinAccount, ResearchItem, ResearchRun, Topic, TopicWork
@@ -28,11 +27,6 @@ class Body(BaseModel):
 class PositioningIn(Body):
     version: int = Field(ge=0)
     markdown: str = Field(max_length=30_000)
-
-
-class ResearchKeyIn(Body):
-    channel_id: str
-    api_key: str
 
 
 class RunIn(Body):
@@ -56,56 +50,33 @@ def _not_found():
 @router.get("/research/model")
 def research_model():
     route = read_model_config()
-    channels = [{key: channel[key] for key in ("id", "display_name", "provider", "model", "models")}
-                for channel in list_channels()["channels"] if channel["base_url"]]
-    status = {"uses_deepseek_key": False, "key_set": False, "error": "请在设置中选择选题模型"}
-    if route:
-        try:
-            cfg = resolve_model(route, require_credentials=False)
-            deepseek = is_official_deepseek(cfg)
-            status = {"uses_deepseek_key": deepseek, "key_set": bool(cfg.api_key),
-                      "error": "DeepSeek 缺少 API Key" if deepseek and not cfg.api_key else ""}
-        except ValidationError:
-            status["error"] = "模型通道配置无法读取"
-        except ValueError as exc:
-            status["error"] = str(exc)
-    return {"route": route, "channels": channels, **status}
-
-
-@router.put("/research/model/key")
-def set_research_key(body: ResearchKeyIn):
-    route = read_model_config()
-    if not route or route.channel_id != body.channel_id:
-        raise HTTPException(409, "选题模型已更改，请刷新设置")
+    if not route:
+        return {"error": "工作台模型尚未初始化"}
     try:
-        cfg = get_settings(route.channel_id)
-        if not is_official_deepseek(cfg):
-            raise HTTPException(409, "当前通道请使用模型通道设置管理密钥")
-        if not body.api_key.strip():
-            raise HTTPException(422, "请填写 DeepSeek API Key")
-        save_channel(SettingsUpdate(**{**cfg.model_dump(), "api_key": body.api_key}), route.channel_id)
-    except ValueError:
-        raise HTTPException(422, "密钥格式错误或通道不可用") from None
-    return research_model()
+        cfg = resolve_model(route, require_credentials=False)
+    except ValidationError:
+        raise HTTPException(422, "模型配置无法读取") from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {"base_url": cfg.base_url, "model": cfg.model, "key_set": bool(cfg.api_key),
+            "error": "DeepSeek 缺少 API Key" if is_official_deepseek(cfg) and not cfg.api_key else ""}
 
 
 @router.put("/research/model")
-def set_research_model(body: ResearchModel):
+def set_research_model(body: WorkspaceModel):
     try:
-        return save_model_config(body)
+        workspace_model(body, save=True)
     except ValidationError:
-        raise HTTPException(422, "模型通道配置无法读取，请在模型设置中重新保存") from None
+        raise HTTPException(422, "请检查服务地址、模型名称和 API Key 格式") from None
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    return research_model()
 
 
 @router.post("/research/model/test")
-async def test_research_model():
-    route = read_model_config()
-    if not route:
-        raise HTTPException(409, "请先保存选题模型")
+async def test_research_model(body: WorkspaceModel):
     try:
-        cfg = resolve_model(route)
+        cfg = workspace_model(body)
         model = ModelSession(cfg, "这是工具测试。先调用 probe 工具，再只返回 JSON 对象。"
                              "把工具返回的 value 放进 JSON 的 value 字段。", "开始测试工具。")
         tools = [{"name": "probe", "description": "读取测试值", "inputSchema":
@@ -121,9 +92,9 @@ async def test_research_model():
     except ModelError as exc:
         return {"ok": False, "detail": str(exc)}
     except (KeyError, json.JSONDecodeError):
-        return {"ok": False, "detail": "请检查渠道配置或模型输出的 JSON 格式"}
+        return {"ok": False, "detail": "请检查模型输出的 JSON 格式"}
     except ValidationError:
-        return {"ok": False, "detail": "模型通道配置无法读取"}
+        return {"ok": False, "detail": "请检查服务地址和 API Key 格式"}
     except ValueError as exc:
         return {"ok": False, "detail": str(exc)}
 

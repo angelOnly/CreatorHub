@@ -1,4 +1,4 @@
-"""选题与复盘共用一套独立的模型指定，由当前本机工作台的管理者维护。"""
+"""工作台共用的模型配置。"""
 import hashlib
 import json
 import os
@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..db import get_session
 from ..models import AppSetting
+from . import config
 from .config import SettingsUpdate, get_settings, list_channels, save_channel
 
 _KEY = "research.model.v1"
@@ -39,6 +40,10 @@ def is_official_deepseek(cfg) -> bool:
 
 def resolve_model(route: ResearchModel, *, require_credentials: bool = True):
     cfg = get_settings(route.channel_id).model_copy(update={"model": route.model})
+    return _resolve(route, cfg, require_credentials)
+
+
+def _resolve(route, cfg, require_credentials):
     if not cfg.base_url or not cfg.tool_calling:
         raise ValueError("选题通道需要配置模型地址并启用工具调用")
     if route.context_tokens <= cfg.max_output_tokens + 2048:
@@ -50,6 +55,38 @@ def resolve_model(route: ResearchModel, *, require_credentials: bool = True):
         elif require_credentials:
             raise ValueError("DeepSeek 缺少 API Key，请在设置中保存密钥")
     return cfg
+
+
+class WorkspaceModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    base_url: str = Field(min_length=1, max_length=500)
+    model: str = Field(min_length=1, max_length=160)
+    api_key: str = Field(default="", repr=False)
+
+
+def workspace_model(body: WorkspaceModel, *, save: bool = False):
+    with config._settings_lock, get_session() as session:
+        row = session.get(AppSetting, _KEY)
+        if not row:
+            raise ValueError("工作台模型尚未初始化")
+        route = ResearchModel.model_validate_json(row.value)
+        store = config._load_channels(session)
+        channel = config._channel(store, route.channel_id)
+        update = SettingsUpdate(**{**channel.model_dump(exclude={"id"}), **body.model_dump(), "tool_calling": True})
+        if channel.api_key and channel.base_url != update.base_url and not update.api_key:
+            raise ValueError("更换服务地址时请重新填写 API Key")
+        update.api_key = config.resolve_api_key(update, channel)
+        route.model = update.model
+        cfg = _resolve(route, update, True)
+        if save:
+            # 环境变量提供的密钥仅在请求时使用，不写回数据库。
+            channel.base_url, channel.model, channel.api_key = update.base_url, update.model, update.api_key
+            channel.tool_calling = True
+            row.value = route.model_dump_json()
+            session.add(row)
+            # 与模型名称一起提交，避免通道和选题任务使用不同的模型。
+            config._persist_channels(session, store)
+        return cfg
 
 
 def save_model_config(route: ResearchModel) -> ResearchModel:

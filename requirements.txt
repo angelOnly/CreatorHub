@@ -4,6 +4,7 @@ httpx[socks]==0.28.1     # [socks]=socksio,支持 SOCKS5 代理(多账号隔离�
 pyyaml==6.0.3
 tzdata>=2025.2          # Windows 上为 zoneinfo 提供 IANA 时区数据库
 sqlmodel==0.0.22
+opencc-python-reimplemented==0.1.7  # 逐字稿模型纠错后统一转换为简体中文
 patchright==1.61.2
 xhshow>=0.2.0          # 小红书请求签名(X-S/X-T/x-S-Common)纯算法库
 curl_cffi>=0.15.0      # 小红书 API 会话复用与 discard_cookies 隔离

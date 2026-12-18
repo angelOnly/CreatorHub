@@ -21,6 +21,7 @@ from app.progress_hub import progress_hub, run_in_io_pool, run_in_media_pool
 from app.scheduling import utc_iso
 
 from .analyzer import TranscriptAnalyzeError, analyze_transcript
+from .proofread import corrected_text, proofread_transcript
 from .asr import (
     TranscriptAsrError,
     extract_visual_text_vlm,
@@ -115,6 +116,7 @@ def serialize_transcript(rec: ContentTranscript, *, include_heavy: bool = True) 
     if include_heavy:
         raw_segs = _safe_json_loads(rec.segments_json, [])
         data["raw_transcript"] = rec.raw_transcript
+        data["corrected_transcript"] = rec.corrected_transcript
         data["segments"] = expand_coarse_segments(raw_segs, total_duration=float(rec.duration_seconds or 0.0))
         data["visual_ocr_text"] = rec.visual_ocr_text
         data["polished_text"] = rec.polished_text
@@ -347,7 +349,8 @@ async def _execute_transcript_job(
             source_id = rec.source_id
             rec.status = "analyzing" if reanalyze_only else "preparing"
             rec.error = ""
-            rec.analysis_preset = preset_id or cfg.default_preset_id
+            if not raw_only:
+                rec.analysis_preset = preset_id or cfg.default_preset_id
             rec.updated_at = datetime.utcnow()
             session.add(rec)
             session.commit()
@@ -676,8 +679,9 @@ async def _execute_transcript_job(
                     rec.raw_transcript = raw_transcript
                     rec.segments_json = json.dumps(segments, ensure_ascii=False)
                     rec.visual_ocr_text = visual_ocr_text
-                if not raw_only:
-                    rec.status = "analyzing"
+                    if raw_only:
+                        rec.corrected_transcript = ""
+                rec.status = "analyzing"
                 rec.updated_at = datetime.utcnow()
                 session.add(rec)
                 session.commit()
@@ -697,7 +701,10 @@ async def _execute_transcript_job(
             llm_model_name = ""
 
             if raw_only:
-                polished_text = raw_transcript
+                _update_progress(transcript_id, title=display_title, platform=ctx.platform,
+                                 source_kind=source_kind, source_id=source_id, status="running",
+                                 phase="analyzing", phase_label="正在纠错并转换为简体中文…", percent=76.0)
+                polished_text, llm_model_name = await proofread_transcript(raw_transcript, ctx.title or rec.title)
             elif llm_route is not None:
                 preset_obj = llm_route["preset"]
                 _update_progress(
@@ -751,11 +758,14 @@ async def _execute_transcript_job(
                 rec = session.get(ContentTranscript, transcript_id)
                 if not rec:
                     raise MediaPrepError("文案记录不存在")
-                rec.llm_provider = llm_provider_name
-                rec.llm_model = llm_model_name
-                rec.analysis_preset = preset_id or cfg.default_preset_id
-                rec.polished_text = polished_text
-                rec.structured_json = json.dumps(structured, ensure_ascii=False)
+                if raw_only:
+                    rec.corrected_transcript = polished_text
+                else:
+                    rec.llm_provider = llm_provider_name
+                    rec.llm_model = llm_model_name
+                    rec.analysis_preset = preset_id or cfg.default_preset_id
+                    rec.polished_text = polished_text
+                    rec.structured_json = json.dumps(structured, ensure_ascii=False)
                 prev_usage = _safe_json_loads(rec.usage_json, {})
                 prev_usage.update(usage_acc)
                 rec.usage_json = json.dumps(prev_usage, ensure_ascii=False)
@@ -797,7 +807,7 @@ async def _execute_transcript_job(
                 source_id=source_id,
                 status="completed",
                 phase="completed",
-                phase_label="逐字稿提取完成" if raw_only else "文案提取与 AI 解析完成",
+                phase_label="逐字稿纠错完成" if raw_only else "文案提取与 AI 解析完成",
                 percent=100.0,
                 immediate=True,
             )
@@ -872,7 +882,7 @@ def enqueue_extract(
         if existing and existing.status in ACTIVE_TRANSCRIPT_STATUSES:
             return {"queued": True, "already_running": True, "transcript": serialize_transcript(existing)}
 
-        if raw_only and not force_asr and has_raw_transcript(existing):
+        if raw_only and not force_asr and has_raw_transcript(existing) and corrected_text(existing):
             return {"queued": False, "reused_transcript": True, "transcript": serialize_transcript(existing)}
 
         now = datetime.utcnow()
@@ -880,8 +890,9 @@ def enqueue_extract(
             rec = existing
             # 若已有转写结果且未要求强制重跑 ASR，直接转入换模板重分析快速通道
             has_existing_raw = bool((rec.raw_transcript or "").strip() or (rec.visual_ocr_text or "").strip())
-            reanalyze_fast = has_existing_raw and not force_asr and not raw_only
-            rec.analysis_preset = eff_preset
+            reanalyze_fast = has_existing_raw and not force_asr
+            if not raw_only:
+                rec.analysis_preset = eff_preset
             rec.status = "queued"
             rec.error = ""
             rec.updated_at = now
@@ -893,7 +904,8 @@ def enqueue_extract(
             reanalyze_fast = False
             if existing and kind == "local":
                 rec = existing
-                rec.analysis_preset = eff_preset
+                if not raw_only:
+                    rec.analysis_preset = eff_preset
                 rec.status = "queued"
                 rec.error = ""
                 rec.updated_at = now

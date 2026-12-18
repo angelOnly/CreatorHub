@@ -13,6 +13,7 @@ from ..models import (
 )
 from ..platforms.douyin.extract import PUBLIC_WORKS_METRIC_SOURCE
 from ..transcript.media_prep import ACTIVE_TRANSCRIPT_STATUSES, RAW_TRANSCRIPT_SOURCES, has_raw_transcript
+from ..transcript.proofread import corrected_text
 
 POSITIONING = "research.positioning.v1"
 METRICS = ("play_count", "like_count", "collect_count", "share_count")
@@ -119,14 +120,15 @@ def segments_of(transcript):
 
 def add_item(session, run, ref, kind, metadata, transcript=None, snapshots=(), missing=(), media=None):
     issues = list(missing)
-    raw = transcript.raw_transcript if transcript else ""
+    raw = corrected_text(transcript) if kind == "benchmark" else transcript.raw_transcript if transcript else ""
     if kind in {"benchmark", "published"} and not raw:
         issues.append("尚无逐字稿")
     if kind in {"benchmark", "published", "comparison"} and not snapshots:
         issues.append("尚无明确口径的采样")
     # 结构化分析、评论、登录态和媒体签名地址均不进入研究资料。
     payload = {
-        "metadata": metadata, "text": raw, "segments": segments_of(transcript),
+        # 模型纠错后的正文没有可靠时间对齐，原始分段继续保存在转写记录中。
+        "metadata": metadata, "text": raw, "segments": [] if kind == "benchmark" else segments_of(transcript),
         "snapshots": list(snapshots), "missing": issues,
         "media": media or [],
     }
@@ -223,7 +225,7 @@ def selection_inputs(session, cutoff):
 
 
 def preparation_gap(record, transcript):
-    if has_raw_transcript(transcript):
+    if has_raw_transcript(transcript) and transcript.status == "done" and corrected_text(transcript):
         return None
     if transcript is not None:
         if transcript.status in ACTIVE_TRANSCRIPT_STATUSES:

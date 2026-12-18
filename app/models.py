@@ -1124,6 +1124,7 @@ class ContentTranscript(SQLModel, table=True):
     analysis_preset: str = "clean_copy"
     # ── 产物字段 ──
     raw_transcript: str = ""
+    corrected_transcript: str = ""                          # 模型纠错并转简体后的逐字稿
     segments_json: str = "[]"                                # [{"start": 0.0, "end": 4.2, "text": "..."}]
     visual_ocr_text: str = ""
     polished_text: str = ""

@@ -19,6 +19,7 @@ from app.services import metadata as metadata_service
 from app.services import thumb_cache
 from app.services.research_data import latest_transcripts, work_link
 from app.transcript.media_prep import VIDEO_EXTENSIONS
+from app.transcript.proofread import corrected_text
 from app.windowing import EXPLORER_WINDOW_CLASSES, bring_window_to_front, capture_window_snapshot
 
 _CONTENT_IMAGE_EXTS = {".jpg", ".jpeg", ".webp", ".png", ".gif", ".avif"}
@@ -163,7 +164,7 @@ def _content_dict(r: ContentRecord, source: dict, base_url: str, transcript) -> 
         "download_status": r.download_status, "has_local_media": bool(r.local_path),
         "local_filename": Path(r.local_path).name if r.local_path else "",
         "video_url": base_url.rstrip("/") + video_url if video_url else None,
-        "transcript": transcript.raw_transcript if transcript else None, "error": r.error,
+        "transcript": corrected_text(transcript) or (transcript.raw_transcript if transcript else None), "error": r.error,
         "captured_at": captured.isoformat() if captured else None,
         "source": source or _content_source(r.target_id, r.platform),
     }

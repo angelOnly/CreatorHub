@@ -25,6 +25,7 @@ from app.progress_hub import progress_hub
 from app.services.contents import local_video_url
 from app.services.research_data import benchmark_metric_values, iso, work_link
 from app.services.benchmark_collection import collection_status, is_collectable, start_collection
+from app.transcript.proofread import corrected_text
 
 router = APIRouter(prefix="/api/studio", tags=["对标工作台"])
 PLATFORM_NAMES = {"douyin": "抖音", "xhs": "小红书", "shipinhao": "视频号",
@@ -359,7 +360,8 @@ def benchmark_detail(content_id: int):
                 "source_url": work_link(item.platform, item.aweme_id, media_type=item.media_type),
                 "local_video": local_video,
                 "media_status": media_status, "media_error": media_error,
-                "transcript": record.raw_transcript if record else "",
+                "transcript": corrected_text(record) or (record.raw_transcript if record else ""),
+                "transcript_corrected": bool(corrected_text(record)),
                 "transcript_status": record.status if record else None,
                 "transcript_error": record.error if record and record.status == "failed" else None,
                 "snapshots": [sample(row) for row in rows]}
