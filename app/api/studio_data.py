@@ -41,6 +41,7 @@ class SourceRow(BaseModel):
     platform: str
     author: str = Field(default="", max_length=60)
     home: str = Field(min_length=1, max_length=4096)
+    sec_uid: str | None = Field(default=None, pattern=r"^MS4w[\w-]{20,}$")
     reader: int | None = Field(default=None, ge=1)
     interval: float = Field(default=DEFAULT_MONITOR_INTERVAL_SECONDS / 60, gt=0, le=1440)
     enabled: bool = True
@@ -235,6 +236,8 @@ async def import_sources(file: UploadFile = File(...)):
     for index, row in enumerate(document.sources, 1):
         try:
             body = _body(row)
+            if row.sec_uid and (body.platform != "douyin" or not douyin_number(body.url_or_secuid) or not body.account_id):
+                raise HTTPException(422, "填写 sec_uid 时请同时提供公开抖音号 home 和抓取账号 reader")
             waiting = (body.platform == "douyin" and not body.account_id and not row.enabled
                        and bool(douyin_number(body.url_or_secuid)))
             with get_session() as session:
@@ -249,7 +252,11 @@ async def import_sources(file: UploadFile = File(...)):
                     (current.platform, current.sec_uid, current.xsec_token, current.nickname, current.avatar, "")
                     if current and current.sec_uid else None
                 )
-            resolved = stable or (None if waiting else await resolve_monitor(body))
+            # 用原抖音号匹配待绑定记录，已知主页标识时不再请求平台搜索。
+            if row.sec_uid:
+                resolved = ("douyin", row.sec_uid, "", "", "", "")
+            else:
+                resolved = stable or (None if waiting else await resolve_monitor(body))
             prepared.append((row, body, resolved))
         except HTTPException as exc:
             raise HTTPException(exc.status_code, f"第 {index} 条：{exc.detail}") from None
@@ -265,6 +272,8 @@ async def import_sources(file: UploadFile = File(...)):
             seen.add(key)
             try:
                 current = _current(session, body.platform, body.url_or_secuid)
+                if row.sec_uid and current and current.sec_uid and current.sec_uid != row.sec_uid:
+                    raise HTTPException(409, "此抖音号与已绑定的主页标识不一致")
                 if resolved:
                     canonical = _current(session, body.platform, resolved[1], lookup_home=False)
                     if current and canonical and canonical.id != current.id:

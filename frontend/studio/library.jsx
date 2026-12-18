@@ -111,6 +111,8 @@ function BindDouyin({pending, readers, close, started}) {
 }
 
 function VerificationActions({account, onClear}) {
+  const view = React.useRef(null);
+  useEffect(() => () => view.current?.close(), [account.id]);
   const [busy,setBusy] = useState(false);
   const [confirm,setConfirm] = useState(false);
   const [info,setInfo] = useState("");
@@ -124,8 +126,14 @@ function VerificationActions({account, onClear}) {
   return <div className="col">
     <div className="toolbar">
       <Action className="outline" disabled={busy} onClick={()=>perform(async()=>{
-        await api("/api/accounts/" + account.id + "/open-browser",{method:"POST"});
-        setInfo("已请求打开账号浏览器，请在平台页面处理验证。");
+        view.current?.close();
+        const popup = account.platform === "douyin" ? openLoginView(account.id) : null;
+        view.current = popup;
+        try {
+          await api("/api/accounts/" + account.id + "/open-browser",{method:"POST"});
+          popup?.start();
+          setInfo(popup ? "请在新窗口中完成平台验证，误关后可重新打开。" : "已请求打开账号浏览器，请在平台页面处理验证。");
+        } catch (ex) {popup?.close(); throw ex;}
       })}>打开{platformName(account.platform)}验证</Action>
       <Action disabled={busy} onClick={()=>{setError("");setConfirm(true);}}>已完成验证</Action>
     </div>
@@ -138,6 +146,7 @@ function VerificationActions({account, onClear}) {
         <div className="toolbar"><Action className="primary" disabled={busy} onClick={()=>perform(async()=>{
           await api("/api/risk-control/accounts/" + account.id + "/clear",
             {method:"POST", body:{confirmed:true, reason:"用户确认已在平台完成验证"}});
+          view.current?.close();
           setConfirm(false);onClear();
         })}>确认并恢复</Action><Action disabled={busy} onClick={()=>setConfirm(false)}>取消</Action></div>
       </div>

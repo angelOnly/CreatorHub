@@ -15,9 +15,15 @@ def login_origin(page):
     return page.url.startswith("https://") and (host == "douyin.com" or host.endswith(".douyin.com"))
 
 
-async def login_view(socket: WebSocket, task_id: str):
+async def login_view(socket: WebSocket, task_id: str = "", account_id: int | None = None):
+    # 验证窗口只接管当前工作区已经打开的抖音账号页面，不创建新的登录任务。
+    lease = runtime.open_browsers.get(account_id) if account_id else None
     task = runtime.login_tasks.get(task_id)
-    if not task or task.get("platform") != "douyin" or task.get("creator"):
+    if account_id is not None:
+        allowed = not task_id and lease and lease.platform == "douyin" and lease.active
+    else:
+        allowed = task and task.get("platform") == "douyin" and not task.get("creator")
+    if not allowed:
         await socket.close(code=1008)
         return
     await socket.accept()
@@ -27,11 +33,17 @@ async def login_view(socket: WebSocket, task_id: str):
         while True:
             event = await asyncio.wait_for(socket.receive_json(), 20)
             kind = event["type"]
-            state = runtime.login_tasks.get(task_id, {}).get("status")
-            if state not in {"opening", "waiting", "verification"}:
+            if lease:
+                active = runtime.open_browsers.get(account_id) is lease and lease.active
+                page = lease.page
+                active = active and page and not page.is_closed()
+            else:
+                state = runtime.login_tasks.get(task_id, {}).get("status")
+                active = state in {"opening", "waiting", "verification"}
+                page = pages.get(task_id)
+            if not active:
                 await socket.close()
                 return
-            page = pages.get(task_id)
             if not page or page.is_closed():
                 await socket.send_text("正在加载抖音登录页…")
                 continue
@@ -40,7 +52,7 @@ async def login_view(socket: WebSocket, task_id: str):
                 return
             if kind == "frame":
                 # 客户端绘制完成后再请求下一帧，慢网络不会积压画面。
-                frame = await page.screenshot(type="jpeg", quality=82, scale="css", timeout=5000)
+                frame = await page.screenshot(type="jpeg", quality=82, scale="css", timeout=12000)
                 if login_origin(page):
                     await socket.send_bytes(frame)
             elif kind in {"down", "move", "up"}:

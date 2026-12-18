@@ -50,3 +50,16 @@ class LoginViewTest(TestCase):
                 task["status"] = "confirmed"
                 ws.send_json({"type": "frame"})
                 self.assertEqual(ws.receive()["type"], "websocket.close")
+            account_url = url.split("?")[0] + "?account_id=7"
+            lease = Mock(platform="douyin", active=True, page=page)
+            with patch.dict(runtime.open_browsers, {7: lease}):
+                with self.assertRaises(WebSocketDisconnect):
+                    with client.websocket_connect(account_url + "8", headers=headers):
+                        pass
+                with client.websocket_connect(account_url, headers=headers) as ws:
+                    ws.send_json({"type": "frame"})
+                    self.assertEqual(ws.receive_bytes(), b"frame")
+                    # 账号窗口被替换后，旧连接不能接管新页面。
+                    runtime.open_browsers[7] = Mock()
+                    ws.send_json({"type": "frame"})
+                    self.assertEqual(ws.receive()["type"], "websocket.close")

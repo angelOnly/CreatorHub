@@ -1,12 +1,12 @@
-export function openLoginView() {
+export function openLoginView(accountId = null) {
   // 在用户点击时同步打开，避免等待启动接口后被浏览器拦截。
   const win = window.open("", "_blank", "popup,width=1160,height=800");
   if (!win) throw new Error("请允许此网站弹出窗口后重试");
   const doc = win.document;
-  doc.title = "抖音扫码登录 · CreatorHub";
+  doc.title = accountId ? "抖音平台验证 · CreatorHub" : "抖音扫码登录 · CreatorHub";
   doc.body.style.cssText = "margin:0;background:#14151a;color:white;text-align:center;font:15px/44px sans-serif";
   const status = doc.createElement("div");
-  status.textContent = "正在启动抖音登录窗口…";
+  status.textContent = accountId ? "正在打开已登录账号的抖音页面…" : "正在启动抖音登录窗口…";
   const img = doc.createElement("img");
   img.style.cssText = "max-width:100%;max-height:calc(100vh - 48px);touch-action:none;user-select:none";
   img.draggable = false;
@@ -22,7 +22,8 @@ export function openLoginView() {
     if (win.closed) return;
     const endpoint = new URL("/api/login/browser/view", location.href);
     endpoint.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    endpoint.searchParams.set("task_id", task);
+    if (accountId) endpoint.searchParams.set("account_id", accountId);
+    else endpoint.searchParams.set("task_id", task);
     socket = new WebSocket(endpoint);
     function send(type, data = {}) {
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type, ...data}));
@@ -30,7 +31,7 @@ export function openLoginView() {
     const frame = () => send("frame");
     socket.onopen = frame;
     socket.onclose = () => {
-      status.textContent = "画面已结束，请在工作台查看登录结果或重新打开窗口";
+      status.textContent = accountId ? "画面已结束，如需继续请重新打开抖音验证" : "画面已结束，请在工作台查看登录结果或重新打开窗口";
       img.hidden = true;
     };
     socket.onmessage = ({data}) => {
@@ -45,7 +46,7 @@ export function openLoginView() {
       img.src = url;
     };
     img.onload = () => {
-      status.textContent = "请用抖音 App 扫码，按平台提示完成验证。登录成功后窗口会自动关闭。";
+      status.textContent = accountId ? "请按抖音页面提示操作，验证成功后回到工作台点击「已完成验证」。" : "请用抖音 App 扫码，按平台提示完成验证。登录成功后窗口会自动关闭。";
       timer = setTimeout(frame, 170);
     };
     // 截图以 CSS 像素输出，按窗口中的实际缩放比例还原点击和拖动坐标。
