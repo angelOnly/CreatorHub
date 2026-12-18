@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, useResource, I, Action, Alert, Art, Empty, Mark, Modal, Pager, Tabs, platformName, accountName, time } from "./shared";
+import { useCardActions, api, useResource, I, Action, Alert, Art, Empty, Mark, Modal, Pager, Tabs, platformName, accountName, time } from "./shared";
 import { effectiveContent, PreviewCard } from "./preview";
 
 const IMAGE_INPUT = ".png,.jpg,.jpeg,.webp";
@@ -10,10 +10,13 @@ export function DraftShelf({accounts, open, create, help}) {
   const [query,setQuery] = useState("");
   const [page,setPage] = useState(1);
   const [creating,setCreating] = useState(false);
+  const [reload,setReload] = useState(0);
   const params = new URLSearchParams({page, page_size:6});
   if (kind) params.set("kind",kind);
   if (query.trim()) params.set("q",query.trim().slice(0,120));
-  const {data,error} = useResource("/api/drafts?" + params, 0, 3000);
+  const {data,error} = useResource("/api/drafts?" + params, reload, 3000);
+  const actions = useCardActions({draft:true,items:data?.items || [],filter:kind + ":" + query,
+    refresh:copied => {if (copied) {setQuery("");setPage(1);} setReload(n => n + 1);}});
   const maxPage = Math.max(1, Math.ceil((data?.total || 0) / 6));
   useEffect(() => {if (data && page > maxPage) setPage(maxPage);}, [data,page,maxPage]);
   return <>
@@ -25,11 +28,13 @@ export function DraftShelf({accounts, open, create, help}) {
     </div>
     <div className="row toolsRow"><label className="search"><I name="search"/>
       <input aria-label="搜索草稿标题" placeholder="搜索草稿标题" value={query} onChange={e => {setQuery(e.target.value);setPage(1);}}/>
-    </label><small>{data?.total ?? "—"} 份草稿</small></div>
+    </label><div className="toolbar"><small>{data?.total ?? "—"} 份草稿</small>{actions.controls}</div></div>
+    {actions.feedback}
     <Alert error={error}/>
     {data && <div className="gallery">{data.items.map(row => {
       const platforms = [...new Set(row.targets.map(id => accounts.find(a => a.id === id)?.platform).filter(Boolean))];
       return <article className="piece draftRow" key={row.id}>
+        {actions.card(row)}
         <Art src={row.cover_url} videoUrl={row.video_url} kind={row.type} label={row.type === "video" ? "视频" : "文章"}/>
         <div className="tileBody">
           <div className="badges"><span className={"tag " + (row.origin === "api" ? "violet" : "")}>{row.origin === "api" ? "接口来稿" : "本地草稿"}</span>
@@ -37,7 +42,7 @@ export function DraftShelf({accounts, open, create, help}) {
           <h2>{row.title || "未命名草稿"}</h2>
           <div className="bottomLine"><div className="stackMarks">
             {platforms.map(p => <Mark platform={p} key={p}/>)}<span>{row.targets.length} 个账号</span>
-          </div><Action className="goEdit" icon="eye" onClick={() => open(row.id)}>预览与发布</Action></div>
+          </div><Action className="goEdit" disabled={actions.managing} icon="eye" onClick={() => open(row.id)}>预览与发布</Action></div>
         </div>
       </article>;
     })}{!data.items.length && <Empty title={query ? "未找到匹配的草稿" : "暂无草稿"} icon="captions">

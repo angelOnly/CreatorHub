@@ -573,7 +573,7 @@ async def list_monitors(platform: str | None = None):
             q = q.where(MonitorTarget.platform == platform)
         ts = s.exec(q).all()
         counts = dict(s.exec(select(ContentRecord.target_id, func.count(ContentRecord.id))
-                             .where(ContentRecord.target_id.in_([t.id for t in ts]))
+                             .where(ContentRecord.archived.is_(False), ContentRecord.target_id.in_([t.id for t in ts]))
                              .group_by(ContentRecord.target_id)).all()) if ts else {}
         out = []
         for t in ts:
@@ -753,7 +753,7 @@ async def batch_del_monitors(body: TargetBatchDeleteIn):
 async def target_contents(tid: int, request: Request):
     with get_session() as s:
         rows = s.exec(select(ContentRecord)
-                      .where(ContentRecord.target_id == tid)
+                      .where(ContentRecord.archived.is_(False), ContentRecord.target_id == tid)
                       .order_by(ContentRecord.create_time.desc())).all()
         return contents_service._content_records(s, rows, str(request.base_url).rstrip("/"))
 

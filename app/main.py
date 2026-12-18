@@ -1,11 +1,10 @@
-"""正式工作台入口。会话决定业务工作区，投稿令牌只能查询账号和提交、核对来稿。"""
+"""正式工作台入口。会话决定业务工作区，个人 API Key 可投稿、核对草稿和执行白名单查询。"""
 from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
 import logging
 import mimetypes
-from typing import Literal
 from pathlib import Path
 import re
 
@@ -97,9 +96,19 @@ def create_app():
         response.delete_cookie(COOKIE)
         return response
 
-    @app.post("/api/auth/token")
-    def token(request: Request, purpose: Literal["inbox", "mcp"] = "inbox"):
-        return {"token": app.state.users.token(user(request)["id"], purpose)}
+    @app.get("/api/auth/api-key")
+    def key_status(request: Request):
+        return app.state.users.key_status(user(request)["id"])
+
+    @app.post("/api/auth/api-key")
+    @app.put("/api/auth/api-key")
+    def issue_key(request: Request):
+        result = app.state.users.issue_key(user(request)["id"], rotate=request.method == "PUT")
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/auth/api-key")
+    def revoke_key(request: Request):
+        return app.state.users.revoke_key(user(request)["id"])
 
     async def dispatch(scope, receive, send):
         if scope["type"] == "websocket":
@@ -116,19 +125,20 @@ def create_app():
         secret = auth[7:] if auth and auth.lower().startswith("bearer ") else ""
         if not bearer:
             secret = request.cookies.get(COOKIE)
-        mcp = bearer and secret.startswith("mcp_")
-        identity = await run_in_threadpool(app.state.users.identify, secret, bearer=bearer, mcp=mcp)
+        identity = await run_in_threadpool(app.state.users.identify, secret, bearer=bearer)
         method, path = request.method, scope["path"]
         if not identity:
-            response = JSONResponse({"detail": "请登录工作台或配置有效投稿令牌"}, 401,
+            response = JSONResponse({"detail": "请登录工作台或配置有效的 CREATORHUB_API_KEY"}, 401,
                                     headers={"X-CreatorHub-Login": "required"})
-        elif mcp and not ((method, path) == ("GET", "/api/agent/tools") or
-                          method == "POST" and path in {"/api/agent/tools/" + name for name in ALLOWED_TOOLS}):
-            response = JSONResponse({"detail": "只读令牌只能调用已开放的 MCP 查询"}, 403)
-        elif bearer and not mcp and not ((method, path) in {("POST", "/api/inbox"), ("GET", "/api/accounts")} or
-                             method == "GET" and re.fullmatch(r"/api/drafts/[0-9a-f]{32}", path)):
-            response = JSONResponse({"detail": "投稿令牌不能执行此操作"}, 403)
+        elif bearer and not (
+            (method, path) in {("POST", "/api/inbox"), ("GET", "/api/accounts"), ("GET", "/api/agent/tools")}
+            or method == "GET" and re.fullmatch(r"/api/drafts/[0-9a-f]{32}", path)
+            or method == "POST" and path in {"/api/agent/tools/" + name for name in ALLOWED_TOOLS}
+        ):
+            response = JSONResponse({"detail": "个人 API Key 不能执行此操作"}, 403)
         else:
+            # 仅传递鉴权结果，工作区进程不会收到密钥。
+            scope["creatorhub_api_key_authenticated"] = bearer
             await app.state.workspaces.dispatch(identity["id"], scope, receive, send)
             return
         await response(scope, receive, send)

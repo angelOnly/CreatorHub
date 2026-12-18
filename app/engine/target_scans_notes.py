@@ -56,7 +56,7 @@ class NoteTargetScanMixin:
                 row.aweme_id: (row.id, row.xsec_token, row.xsec_source)
                 for row in s.exec(select(ContentRecord).where(
                     ContentRecord.target_id == target_id,
-                    ContentRecord.download_status == "failed")).all()
+                    ContentRecord.archived.is_(False), ContentRecord.download_status == "failed")).all()
                 if not _loads(row.media_json)
             }
             base_dir = target.download_dir or get_setting(
@@ -400,7 +400,7 @@ class NoteTargetScanMixin:
                 row.aweme_id: (row.id, row.xsec_token, row.xsec_source)
                 for row in s.exec(select(ContentRecord).where(
                     ContentRecord.target_id == target_id,
-                    ContentRecord.download_status == "failed")).all()
+                    ContentRecord.archived.is_(False), ContentRecord.download_status == "failed")).all()
                 if not _loads(row.media_json)
             }
             base_dir = target.download_dir or get_setting(

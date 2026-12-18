@@ -297,7 +297,8 @@ class TargetScanMixin:
                 captured = datetime.utcnow()
                 floor = _utc_ts(captured) - 72 * 3600
                 recent = s.exec(select(ContentRecord).where(
-                    ContentRecord.target_id == target_id, ContentRecord.platform == "douyin",
+                    ContentRecord.archived.is_(False), ContentRecord.target_id == target_id,
+                    ContentRecord.platform == "douyin",
                     ContentRecord.media_type == "video", ContentRecord.create_time >= floor,
                     ContentRecord.duration <= MAX_BENCHMARK_VIDEO_SECONDS,
                 ))

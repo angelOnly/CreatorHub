@@ -55,22 +55,3 @@ export async function logout() {
   localStorage.setItem("studio-session-change", String(Date.now()));
   location.assign("/");
 }
-
-export function PostingToken({purpose="inbox"}) {
-  const [token,setToken] = useState("");
-  const [error,setError] = useState("");
-  const [busy,setBusy] = useState(false);
-  async function generate() {
-    setBusy(true); setError("");
-    try {setToken((await api("/api/auth/token?purpose=" + purpose,{method:"POST"})).token);}
-    catch(err) {setError(err.message);}
-    finally {setBusy(false);}
-  }
-  const mcp = purpose === "mcp";
-  return <div className="col">
-    <p>{mcp ? "只读 MCP 查询" : "草稿投稿"}使用环境变量 <code>{mcp ? "CREATORHUB_MCP_TOKEN" : "CREATORHUB_INBOX_TOKEN"}</code>。重新生成后，该用途的旧令牌立即失效。</p>
-    <Action disabled={busy} onClick={generate}>{mcp ? "生成只读查询令牌" : "生成新投稿令牌"}</Action>
-    {token && <label>本次令牌（关闭后无法查看）<input readOnly value={token} onFocus={e=>e.target.select()}/></label>}
-    <Alert error={error}/>
-  </div>;
-}

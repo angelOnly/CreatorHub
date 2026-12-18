@@ -11,7 +11,7 @@ import json
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, StrictInt
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, text
 from sqlmodel import select
 
 from app import runtime as app_runtime
@@ -158,7 +158,7 @@ async def all_contents(request: Request, limit: int = 100, platform: str | None 
             if selected_target or not active_benchmarks:
                 source_platform = platform or (selected_target.platform if selected_target else "")
                 selected_source = contents_service._content_source(target_id, source_platform, selected_target)
-        stmt = select(ContentRecord)
+        stmt = select(ContentRecord).where(ContentRecord.archived.is_(False))
         if active_benchmarks:
             # 在统计总数和分页之前排除停用账号与已失去账号关联的作品。
             stmt = stmt.join(MonitorTarget, and_(ContentRecord.target_id == MonitorTarget.id,
@@ -375,49 +375,55 @@ async def batch_download_contents(body: contents_service.ContentBatchDownloadIn)
     return app_runtime.engine.enqueue_batch_content_downloads(record_ids)
 
 
-def _delete_content_files(rec: ContentRecord):
-    """只删除该作品自己的文件(按 aweme_id 前缀),不动作者文件夹其它内容。"""
-    if not rec.local_path:
-        return 0
-    p = Path(rec.local_path)
-    folder = p if p.is_dir() else p.parent
-    if not folder.exists():
-        return 0
-    n = 0
-    for f in folder.glob(f"{rec.aweme_id}_*"):
+def _archive_contents(ids, with_file):
+    failed = []
+    candidates = set()
+    with get_session() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        records = session.exec(select(ContentRecord).where(
+            ContentRecord.id.in_(ids), ContentRecord.archived.is_(False),
+        )).all()
+        deleted = 0
+        for row in records:
+            if row.download_status == "downloading":
+                failed.append({"id": row.id, "reason": "正在下载，请完成后重试"})
+                continue
+            row.archived = True
+            deleted += 1
+            if with_file and row.media_type == "video":
+                candidates.update(path for path in contents_service._content_local_media_paths(row)
+                                  if path.suffix.lower() in contents_service.VIDEO_EXTENSIONS)
+        # 先核对引用，提交成功后才能清理文件。
+        if candidates:
+            session.flush()
+            protected = contents_service.referenced_files(session)
+            candidates = {p for p in candidates if p not in protected and p.parent not in protected}
+        session.commit()
+    removed = 0
+    warnings = 0
+    for path in candidates:
         try:
-            f.unlink(); n += 1
-        except Exception:
-            pass
-    return n
+            path.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            warnings += 1
+    return {"ok": not failed, "deleted": deleted, "files_removed": removed,
+            "cleanup_failed": warnings, "failed": failed}
 
 
 @router.delete("/api/contents/{cid}")
-async def del_content(cid: int, with_file: bool = True):
-    removed = 0
-    with get_session() as s:
-        rec = s.get(ContentRecord, cid)
-        if not rec:
-            raise HTTPException(404, "记录不存在")
-        if with_file:
-            removed = _delete_content_files(rec)
-        s.delete(rec); s.commit()
-    return {"ok": True, "files_removed": removed}
+def del_content(cid: int, with_file: bool = True):
+    result = _archive_contents([cid], with_file)
+    if result["failed"]:
+        raise HTTPException(409, result["failed"][0]["reason"])
+    if not result["deleted"]:
+        raise HTTPException(404, "记录不存在")
+    return result
 
 
 @router.post("/api/contents/batch-delete")
-async def batch_del_contents(body: contents_service.IdsIn):
-    deleted = removed = 0
-    with get_session() as s:
-        for cid in body.ids:
-            rec = s.get(ContentRecord, cid)
-            if not rec:
-                continue
-            if body.with_file:
-                removed += _delete_content_files(rec)
-            s.delete(rec); deleted += 1
-        s.commit()
-    return {"ok": True, "deleted": deleted, "files_removed": removed}
+def batch_del_contents(body: contents_service.IdsIn):
+    return _archive_contents(body.ids, body.with_file)
 
 
 class RepostIn(BaseModel):
@@ -443,7 +449,7 @@ async def _repost_content(cid: int, body: RepostIn, target_platform: str, reques
     with get_session() as s:
         def create():
             rec = s.get(ContentRecord, cid)
-            if not rec:
+            if not rec or rec.archived:
                 raise HTTPException(404, "作品不存在")
             if rec.download_status != "done":
                 raise HTTPException(400, "该作品尚未下载完成,无法转发")

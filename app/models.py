@@ -422,6 +422,7 @@ class ContentRecord(SQLModel, table=True):
     download_status: str = "pending"   # pending | downloading | done | failed
     retry_count: int = 0               # 已重试次数
     next_retry_at: Optional[datetime] = None  # 指数退避下次允许重试时间(UTC)
+    archived: bool = False  # 手动移除后仍参与采集去重
     local_path: str = ""
     error: str = ""
     created_at: datetime = Field(default_factory=datetime.utcnow)

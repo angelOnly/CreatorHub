@@ -9,6 +9,7 @@ from sqlmodel import select
 from app.browser import fetch_bili_videos, fetch_facebook_comments, fetch_facebook_search, fetch_facebook_user_posts, fetch_ig_posts, fetch_twitter_comments, fetch_twitter_search, fetch_twitter_user_tweets, fetch_youtube_channel_videos, fetch_youtube_comments, fetch_youtube_search
 from app.db import get_session
 from app.engine.benchmark_screening import screen_candidates
+from app.engine.download_jobs import claim_download
 from app.engine.monitor_helpers import _douyin_scan_since, _monitor_fetch_item_cap, _monitor_strategy, _should_download_monitor_aweme, _utc_ts
 from app.models import ContentRecord, DouyinAccount, MonitorTarget
 from app.platforms.bilibili import BilibiliClient, cookie_map_from_state as bili_cookie_map, parse_bili_aweme
@@ -221,7 +222,7 @@ class SocialTargetScanMixin:
 
         dl_cookies = bili_cookie_map(state) if state else None
         for rec, aw, should_download in new_records:
-            if not should_download:
+            if not should_download or not claim_download(rec.id):
                 continue
             ok, path, dl_err = await self.downloader.download_aweme(
                 aw,
@@ -471,7 +472,7 @@ class SocialTargetScanMixin:
         )
 
         for rec, aw, should_download in new_records:
-            if not should_download:
+            if not should_download or not claim_download(rec.id):
                 continue
             ok, path, dl_err = await self.downloader.download_aweme(
                 aw,
@@ -810,7 +811,7 @@ class SocialTargetScanMixin:
         )
 
         for rec, aw, should_download in new_records:
-            if not should_download:
+            if not should_download or not claim_download(rec.id):
                 continue
             ok, path, dl_err = await self.downloader.download_aweme(
                 aw,
@@ -1248,7 +1249,7 @@ class SocialTargetScanMixin:
         )
 
         for rec, aw, should_download in new_records:
-            if not should_download:
+            if not should_download or not claim_download(rec.id):
                 continue
             ok, path, dl_err = await self.downloader.download_aweme(
                 aw,
@@ -1622,7 +1623,7 @@ class SocialTargetScanMixin:
 
         yt_cookies = yt_cookie_map(state) if state else None
         for rec, aw, should_download in new_records:
-            if not should_download:
+            if not should_download or not claim_download(rec.id):
                 continue
             aw.quality_label = quality or aw.quality_label
             ok, path, dl_err = await self.downloader.download_aweme(

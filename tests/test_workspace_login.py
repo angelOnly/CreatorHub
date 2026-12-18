@@ -66,22 +66,25 @@ class WorkspaceLoginTest(IsolatedAsyncioTestCase):
                 self.assertEqual((await member.delete(f"/api/monitors/{member_id}")).status_code, 200)
                 self.assertEqual(len((await owner.get("/api/monitors")).json()), 2)
                 self.assertEqual((await member.get("/api/monitors")).json(), [])
-                settings = await member.put("/api/agent/settings", json={"mcp_enabled": True})
-                self.assertEqual(settings.status_code, 200, settings.text)
-                read_token = (await member.post("/api/auth/token?purpose=mcp")).json()["token"]
-                read_headers = {"Authorization": "Bearer " + read_token}
+                keys = "/api/auth/api-key"
+                self.assertIsNone((await member.get(keys)).json()["suffix"])
+                member_key = (await member.post(keys)).json()["key"]
+                self.assertEqual((await member.post(keys)).status_code, 409)
+                self.assertEqual((await member.get(keys)).json(), {"suffix": member_key[-4:]})
+                read_headers = {"Authorization": "Bearer " + member_key}
+                self.assertEqual((await member.get("/api/agent/tools")).status_code, 403)
                 tools = await member.get("/api/agent/tools", headers=read_headers)
                 self.assertEqual(tools.status_code, 200, tools.text)
                 self.assertIn("list_accounts", {item["name"] for item in tools.json()})
                 query = await member.post("/api/agent/tools/list_accounts", headers=read_headers, json={})
                 self.assertEqual(query.status_code, 200, query.text)
                 self.assertNotIn("主账号的测试发布号", query.text)
-                self.assertEqual((await member.post("/api/inbox", headers=read_headers)).status_code, 403)
+                self.assertEqual((await member.post("/api/agent/tools/publish", headers=read_headers)).status_code, 403)
                 manifest = {"request_id":"same", "content":{"type":"video","title":"测试",
                                                            "media":[{"filename":"sample.mp4"}]}}
                 first_id = None
                 for client in (owner, member):
-                    token = (await client.post("/api/auth/token")).json()["token"]
+                    token = member_key if client is member else (await client.post(keys)).json()["key"]
                     headers = {"Authorization": "Bearer " + token}
                     if client is member:
                         manifest["targets"] = [{"platform":"douyin","account_id":1}]
@@ -105,12 +108,23 @@ class WorkspaceLoginTest(IsolatedAsyncioTestCase):
                     self.assertEqual((await other.post(detail + "/publish", headers={"Idempotency-Key":"foreign-draft-submit"}, json={
                         "version":1,"plan_hash":"a" * 64})).status_code, 404)
                     self.assertEqual((await client.post(detail+"/publish",headers=headers)).status_code,403)
-                    await client.post("/api/auth/token")
+                    rotated = (await client.put(keys)).json()["key"]
+                    new_headers = {"Authorization": "Bearer " + rotated}
+                    self.assertEqual((await client.get(detail, headers=new_headers)).status_code, 200)
+                    self.assertEqual((await client.get("/api/agent/tools", headers=headers)).status_code, 401)
+                    self.assertEqual((await client.delete(keys)).json(), {"suffix": None})
+                    self.assertEqual((await client.get(detail, headers=new_headers)).status_code, 401)
                     self.assertEqual((await client.get(detail,headers=headers)).status_code,401)
                     if first_id is None:
                         first_id = item
                     else:
                         self.assertNotEqual(first_id,item)
+                # 成员能管理自己的列表，跨工作区的草稿编号不会命中。
+                removed = await member.post("/api/drafts/batch-delete", json={"ids":[first_id, item]})
+                self.assertEqual(removed.json()["deleted"], 1)
+                self.assertEqual((await owner.get("/api/drafts/" + first_id)).status_code, 200)
+                self.assertEqual((await member.get(detail)).status_code, 404)
+                self.assertEqual((await member.post("/api/contents/batch-delete", json={"ids":[1]})).status_code, 200)
                 session = member.cookies.get("creatorhub_session")
                 await member.post("/api/auth/logout")
                 self.assertEqual((await member.get("/api/accounts",headers={

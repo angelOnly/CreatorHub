@@ -437,7 +437,7 @@ proxies: []</code></pre>
       <p>每次分析最多 180 秒、12 次工具调用，轮数和单次输出上限可配置；同时最多两项分析。超时、停止或服务重启后不会自动重新付费调用模型。分析和草稿保存在本地数据库，包含问题、脱敏证据和工具记录。API Key 不回传到页面，但与现有设置一样保存在本机数据库中，请保护数据库与备份，不要公开分享。</p>
       <p>更换模型地址或协议时须重新输入或明确清除密钥，避免把旧密钥发送到新服务。对兼容接口可选择 <code>max_tokens</code> 或 <code>max_completion_tokens</code>。Gemini 等服务可通过其兼容接口或自行部署的协议适配网关接入；这不代表所有模型均支持工具调用或多模态输入。当前助手处理文本与结构化业务数据。</p>
       <h3>连接外部 MCP 客户端</h3>
-      <p>提供独立 stdio 服务，仅开放 <code>list_accounts</code>、<code>list_tasks</code>、<code>get_task</code>、<code>get_metrics</code>、<code>get_risk_events</code>、<code>list_media_transcripts</code> 和 <code>get_media_transcript</code> 共 7 个本地只读查询工具（支持 MCP 协议的外部客户端可直接按平台、来源或关键词检索已提取的视频/图文逐字稿、精校文案、AI 拆解结论与本地媒体路径）。先启动本地工作台并保存「开放本机 MCP 查询」。MCP 查询本身不调用模型，外部客户端使用模型时按其配置计费。</p>
+      <p>独立 stdio 桥接提供账号、任务、指标、风控、逐字稿和选题资料的只读查询。在工作台「设置 → 个人 API Key」创建一次密钥，让 MCP 进程从环境变量 <code>CREATORHUB_API_KEY</code> 读取。查询本身不调用模型。</p>
       <p>源码用户在项目根目录创建独立环境安装可选依赖；无需更改主程序依赖：</p>
       <pre><code>.venv\Scripts\python.exe -m venv .venv-mcp
 .venv-mcp\Scripts\python.exe -m pip install -r requirements-mcp.txt</code></pre>
@@ -447,11 +447,11 @@ proxies: []</code></pre>
     "creatorhub": {
       "command": "D:/PATH/creatorhub/.venv-mcp/Scripts/python.exe",
       "args": ["D:/PATH/creatorhub/app/agent/mcp_server.py"],
-      "env": {"CREATORHUB_URL": "http://127.0.0.1:8000"}
+      "env": {"CREATORHUB_URL": "http://127.0.0.1:18766"}
     }
   }
 }</code></pre>
-      <p>macOS/Linux 使用 <code>.venv-mcp/bin/python</code>。桥接只接受回环地址，不将工作台暴露到外网，也不访问数据库文件。停用 MCP 查询开关后，后续查询会被阻止。</p>
+      <p>macOS/Linux 使用 <code>.venv-mcp/bin/python</code>。NAS 请填写已配置的 HTTPS 工作台根地址。若客户端已继承 CREATORHUB_URL，可省略示例中的 env 字段。停用个人密钥后，使用它的投稿和查询都会停止。</p>
     </section>
     <section id="backup">
       <h2>更新、备份与恢复</h2>

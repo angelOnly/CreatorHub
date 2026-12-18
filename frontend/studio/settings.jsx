@@ -10,6 +10,7 @@ export function StudioSettings({dirtyChanged}) {
     <Alert error={error}/>
     {data ? <ModelForm initial={data} dirtyChanged={dirtyChanged}/> :
       !error && <p role="status">正在读取模型设置…</p>}
+    <PersonalKey/>
   </section>;
 }
 
@@ -59,4 +60,57 @@ function ModelForm({initial,dirtyChanged}) {
       <button type="submit" className="primary" disabled={!!busy}>{busy==="save" ? "保存中…" : "保存设置"}</button>
     </div>
   </form>;
+}
+
+const keyPath = "/api/auth/api-key";
+
+function PersonalKey() {
+  const {data,error,replace} = useResource(keyPath);
+  const [busy,setBusy] = useState(false);
+  const [failure,setFailure] = useState("");
+  const [notice,setNotice] = useState("");
+  async function change(method) {
+    const action = method === "DELETE" ? "停用" : "重新生成";
+    if (method !== "POST" && !window.confirm(action + "后，当前 Key 立即失效，所有使用它的工具将无法连接。确定继续？")) return;
+    setBusy(true);
+    setFailure("");
+    setNotice("");
+    try {
+      replace(await api(keyPath,{method}));
+      if (method === "DELETE") setNotice("已停用");
+    } catch (err) {
+      setFailure(err.message + "。请刷新查看当前状态。");
+    } finally {setBusy(false);}
+  }
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(data.key);
+      setNotice("已复制");
+    } catch {
+      setNotice("请选中密钥并手动复制");
+    }
+  }
+  return <section className="personal-key" aria-label="个人 API Key">
+    <h2>个人 API Key</h2>
+    <p>本地技能和 MCP 共用一个密钥，可查询当前工作区、上传草稿。发布仍需在工作台确认。</p>
+    <Alert error={failure || error}/>
+    {data && <>
+      <div className="row wrap">
+        <strong>{data.suffix ? "已启用 · 长期有效" : "未启用"}</strong>
+        {data.suffix && <code>ch_••••••••{data.suffix}</code>}
+      </div>
+      {data.key && <label>完整密钥仅显示这一次，请复制保存
+        <input aria-label="完整密钥" readOnly value={data.key} onFocus={e=>e.target.select()}/>
+      </label>}
+      <p>在本地环境变量中将 <code>CREATORHUB_URL</code> 设为 <code>{location.origin}</code>，将 <code>CREATORHUB_API_KEY</code> 设为个人密钥。配置一次即可重复使用。</p>
+      <div className="controls">
+        <output>{notice}</output>
+        {data.suffix ? <>
+          <button disabled={busy} onClick={()=>change("DELETE")}>停用</button>
+          <button disabled={busy} onClick={()=>change("PUT")}>重新生成</button>
+          {data.key && <button className="primary" disabled={busy} onClick={copy}>复制密钥</button>}
+        </> : <button className="primary" disabled={busy} onClick={()=>change("POST")}>创建 API Key</button>}
+      </div>
+    </>}
+  </section>;
 }

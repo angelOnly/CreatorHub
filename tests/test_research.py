@@ -277,6 +277,13 @@ class ResearchTests(IsolatedAsyncioTestCase):
             self.assertEqual(len(prompts), 1)
             with get_session() as session:
                 session.get(MonitorTarget, source_id).enabled = True
+                session.get(ContentRecord, 1).archived = True
+                session.commit()
+            removed = await self.client.post("/api/topic-runs/retry/resume")
+            self.assertEqual(removed.status_code, 409)
+            self.assertIn("作品已删除", removed.json()["detail"])
+            with get_session() as session:
+                session.get(ContentRecord, 1).archived = False
                 session.commit()
             second = await self.client.post("/api/topic-runs/retry/resume")
             self.assertEqual(second.status_code, 202, second.text)

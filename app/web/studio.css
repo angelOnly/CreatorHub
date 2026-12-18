@@ -26,7 +26,8 @@ section+section{border-top:1px solid var(--border);margin-top:20px;padding-top:2
 .verification-row{display:grid;gap:8px}
 .model-page{width:min(680px,100%);margin:clamp(16px,3vh,60px) auto;display:block}
  .model-page h1{font-size:26px;margin:0 0 20px}
- .model-page form{background:white;border-radius:18px;border:1px solid var(--border);padding:clamp(18px,4vw,36px);box-shadow:0 8px 30px #173f3206}
+ .model-page .personal-key{margin-top:20px;overflow-wrap:anywhere}
+ .model-page form,.model-page .personal-key{background:white;border-radius:18px;border:1px solid var(--border);padding:clamp(18px,4vw,36px);box-shadow:0 8px 30px #173f3206}
  .model-page h2{font-size:19px;margin:0;display:flex;align-items:center;gap:10px}
  .model-page h2 svg{color:var(--accent);width:24px;height:24px}
  .model-page p{color:var(--muted);margin:7px 0 24px}
@@ -355,6 +356,24 @@ dialog{border-radius:20px}dialog h2{font-size:18px}dialog .extract{background:#f
 .studio-signin h1 {margin:16px 0}
 .studio-credentials {gap:16px}
 .studio-credentials label {display:grid;gap:6px}
+
+/* 卡片操作始终可见，菜单通过 Portal 展开，避免被圆角裁切。 */
+.draftRow{position:relative}
+.card-more{position:absolute;right:12px;top:12px;z-index:3;width:36px;height:33px;border:1px solid var(--border);background:white;border-radius:8px;color:var(--accent);letter-spacing:2px;font-size:14px}
+.card-more:hover,.card-more[data-state=open]{background:#edfae9}
+.work:has(.card-more) .work-original{right:55px;min-height:33px}
+.card-menu{min-width:146px;padding:5px;background:white;border:1px solid #dce5db;border-radius:12px;box-shadow:0 8px 28px #18382626;z-index:1000;font-size:14px;color:#233b33}
+.card-menu [role=menuitem]{padding:9px 13px;border-radius:8px;outline:none;cursor:pointer}
+.card-menu [data-highlighted]{background:#edf7ee}
+.card-menu [data-disabled]{opacity:.5;cursor:default}
+.card-danger{color:#aa3632}.card-danger[data-highlighted]{background:#fff0ed}
+.card-check{position:absolute;inset:0;z-index:4;cursor:pointer;border-radius:inherit;padding:14px}
+.card-check:has(:checked),.card-check:focus-within{box-shadow:inset 0 0 0 3px var(--accent)}
+.page-check{display:inline-flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
+.card-check input,.page-check input{width:19px;height:19px;accent-color:var(--accent);cursor:pointer;margin:0}
+.card-check input{box-shadow:0 0 0 4px white;border-radius:3px}
+.card-confirm{overflow-wrap:anywhere;margin-bottom:12px;font-weight:600}
+.card-confirm-actions{justify-content:flex-end;margin-top:22px}
 
 .research-report {
   --report-border: var(--border, var(--line-soft, #dfe7e4));

@@ -6,7 +6,7 @@ import { Accounts, Login, Records, Sources, Works } from "./library";
 import { StudioSettings } from "./settings";
 import {api, useResource, I, Action, Alert, Modal, Tabs} from "./shared";
 
-import {Credentials, LoginGate, PostingToken, logout} from "./auth";
+import {Credentials, LoginGate, logout} from "./auth";
 
 const sections = {
   benchmark: [["sources","账号管理"],["bench-works","对标作品"],["research","生成选题"],["topics","选题库"]],
@@ -46,13 +46,12 @@ function Profile() {
 function ServiceHelp({close}) {
   return <Modal close={close} title="稿件接入" wide>
     <div className="col">
-      <PostingToken/>
-      <details><summary>只读 MCP 查询</summary><PostingToken purpose="mcp"/></details>
+      <p>在「设置 → 个人 API Key」创建一次密钥，草稿投稿和 MCP 只读查询共用。</p>
       <p>本地程序调用 <code>POST /api/inbox</code> 上传待发布稿件。接口返回的 <code>preview_url</code> 可打开草稿预览。</p>
       <p>表单字段 <code>manifest</code> 填 UTF-8 JSON。附件用多个同名 <code>files</code> 字段，文件名要对应清单。</p>
       <pre className="extract">{JSON.stringify({request_id:"video-001",content:{type:"video",title:"测试视频",
         body:"发布文案",topics:["实测"],media:[{filename:"video.mp4"}]}},null,2)}</pre>
-      <pre className="extract">{'curl.exe -H "Authorization: Bearer $env:CREATORHUB_INBOX_TOKEN" -F "manifest=<manifest.json" -F "files=@video.mp4" ' + location.origin + "/api/inbox"}</pre>
+      <pre className="extract">{'curl.exe -H "Authorization: Bearer $env:CREATORHUB_API_KEY" -F "manifest=<manifest.json" -F "files=@video.mp4" ' + location.origin + "/api/inbox"}</pre>
       <p>文章使用 <code>content.type=article</code>，在 <code>blocks</code> 中按发布顺序填写文字块和图片块。使用同一编号重传时保留原稿件回执。</p>
     </div>
   </Modal>;

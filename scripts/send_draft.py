@@ -14,11 +14,12 @@ import httpx
 LOCAL_SERVICE = "http://127.0.0.1:18766"
 
 
-def send_video(video, *, base=LOCAL_SERVICE, title=None, caption="", topics=(), targets=(), request_id=None, cover=None):
+def send_video(video, *, base=None, title=None, caption="", topics=(), targets=(), request_id=None, cover=None):
     """上传一个视频并返回草稿回执。targets 接收 (平台键, 账号 ID)。"""
-    token = os.environ.get("CREATORHUB_INBOX_TOKEN", "").strip()
+    token = os.environ.get("CREATORHUB_API_KEY", "").strip()
     if not token:
-        raise ValueError("请在工作台接入说明生成个人投稿令牌，并设置 CREATORHUB_INBOX_TOKEN")
+        raise ValueError("请在工作台设置中创建个人 API Key，并设置 CREATORHUB_API_KEY")
+    base = base or os.environ.get("CREATORHUB_URL", "").strip() or LOCAL_SERVICE
     path = Path(video)
     payload = {
         "content": {
@@ -89,7 +90,7 @@ def target_arg(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", type=Path, help="视频文件路径")
-    parser.add_argument("--base", default=LOCAL_SERVICE, help="CreatorHub 工作台地址")
+    parser.add_argument("--base", help="覆盖 CREATORHUB_URL 指定的工作台地址")
     parser.add_argument("--cover", type=Path, help="独立视频封面图片")
     parser.add_argument("--title", help="草稿标题，默认取文件名")
     parser.add_argument("--caption", default="", help="视频描述")

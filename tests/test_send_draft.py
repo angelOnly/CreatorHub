@@ -14,7 +14,7 @@ from scripts.send_draft import send_video
 
 
 class DraftTest(TestCase):
-    @patch.dict("os.environ", {"CREATORHUB_INBOX_TOKEN": "test-only"})
+    @patch.dict("os.environ", {"CREATORHUB_API_KEY": "test-only", "CREATORHUB_URL": "https://nas.test"})
     def test_video_and_cover(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -31,6 +31,7 @@ class DraftTest(TestCase):
                 ):
                     simple = send_video(video)
                     self.assertIsNone(simple["cover_url"])
+                    self.assertTrue(simple["preview_url"].startswith("https://nas.test/"))
                     self.assertEqual(simple["id"], send_video(video)["id"])
                     args = dict(cover=cover, caption="这是一条简介", topics=["测试", "试片"])
                     result = send_video(video, **args)

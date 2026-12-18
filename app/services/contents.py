@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import json
 import os
 import subprocess
 import sys
@@ -13,7 +14,8 @@ from sqlalchemy import func, or_
 from sqlmodel import select
 
 from app import runtime as app_runtime
-from app.models import ContentRecord, MonitorTarget
+from app.models import (ContentRecord, ContentTranscript, KeywordCollectionContent, MonitorTarget,
+                        PublishTask, ResearchItem, ShareDownloadRecord)
 from app.platforms.tiktok import tiktok_display_text
 from app.services import metadata as metadata_service
 from app.services import thumb_cache
@@ -74,6 +76,24 @@ def _content_local_media_paths(rec: ContentRecord) -> list[Path]:
     except OSError:
         return []
     return sorted(candidates, key=_content_media_sort_key)
+
+
+def referenced_files(session) -> set[Path]:
+    """只按实际文件路径保护共享素材，不能按作品编号前缀删除整个目录。"""
+    paths = set(session.exec(select(KeywordCollectionContent.local_path)))
+    frozen = select(func.json_extract(ResearchItem.payload_json, "$.metadata.content_id")).where(
+        ResearchItem.kind == "benchmark")
+    paths.update(session.exec(select(ContentRecord.local_path).where(
+        or_(ContentRecord.archived.is_(False), ContentRecord.id.in_(frozen)))))
+    for media, cover in session.exec(select(PublishTask.media_json, PublishTask.cover_path)):
+        paths.add(cover)
+        paths.update(json.loads(media or "[]"))
+    for media, local in session.exec(select(ContentTranscript.media_paths_json, ContentTranscript.local_media_path)):
+        paths.add(local)
+        paths.update(json.loads(media or "[]"))
+    for files in session.exec(select(ShareDownloadRecord.files_json)):
+        paths.update(item.get("path") for item in json.loads(files or "[]"))
+    return {Path(path).expanduser().resolve() for path in paths if path}
 
 
 def local_video_url(record: ContentRecord) -> str | None:

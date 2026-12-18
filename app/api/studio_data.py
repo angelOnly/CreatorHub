@@ -333,7 +333,7 @@ def bench_metrics(ids: Annotated[list[int], Query(max_length=50)]):
 def benchmark_detail(content_id: int):
     with get_session() as session:
         item = session.get(ContentRecord, content_id)
-        if not item:
+        if not item or item.archived:
             raise HTTPException(404, "对标作品不存在")
         rows = session.exec(select(BenchmarkMetricSnapshot).where(
             BenchmarkMetricSnapshot.content_id == item.id,

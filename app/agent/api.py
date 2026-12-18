@@ -190,14 +190,14 @@ def create_router(executors: dict) -> APIRouter:
         return await apply_plan(plan_id, body.plan_hash, executors)
 
     @router.get("/tools")
-    def tools():
-        if not get_settings().mcp_enabled:
+    def tools(request: Request):
+        if not request.scope.get("creatorhub_api_key_authenticated") and not get_settings().mcp_enabled:
             raise HTTPException(403, "MCP 查询服务尚未启用")
         return tool_definitions() + research_tools.definitions()
 
     @router.post("/tools/{name}")
-    def call_tool(name: str, arguments: dict = Body(...)):
-        if not get_settings().mcp_enabled:
+    def call_tool(request: Request, name: str, arguments: dict = Body(...)):
+        if not request.scope.get("creatorhub_api_key_authenticated") and not get_settings().mcp_enabled:
             raise HTTPException(403, "MCP 查询服务尚未启用")
         try:
             if name in research_tools.TOOLS:

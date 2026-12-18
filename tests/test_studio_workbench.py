@@ -258,6 +258,15 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
         self.assertEqual({row["aweme_id"] for row in library["items"]}, {"10001", "10002", "10005"})
         self.assertEqual((await self.client.get(f"/api/studio/benchmark/{previous_id}")).status_code, 200)
 
+        removed = next(row["id"] for row in library["items"] if row["aweme_id"] == "10001")
+        await self.client.post("/api/contents/batch-delete", json={"ids":[removed]})
+        with patch("app.engine.target_scans.resolve_transport", return_value={"effective_mode":"browser"}), \
+                patch("app.engine.target_scans.fetch_videos", return_value=(items, None, "")):
+            self.assertEqual((await engine._scan_target_locked(target_id))["new"], 0)
+        with get_session() as session:
+            eligible, _, _ = selection_inputs(session, datetime.utcnow())
+            self.assertEqual({row.aweme_id for row, _, _ in eligible}, {"10002"})
+
     async def test_benchmark_works_follow_source_status(self):
         account_id = self.add_accounts()[0]
         now = datetime.now(timezone.utc)
@@ -301,6 +310,39 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.delete(monitor)).status_code, 200)
         await check_visible(1)
         self.assertEqual((await self.client.get(f"/api/studio/benchmark/{retained_id}")).status_code, 200)
+
+    async def test_delete_works_keeps_identity_and_shared_files(self):
+        root = Path(self.directory.name)
+        video, shared = root / "a.mp4", root / "b.mp4"
+        video.write_bytes(b"video")
+        shared.write_bytes(b"shared")
+        with get_session() as session:
+            target = MonitorTarget(sec_uid="creator")
+            session.add(target)
+            session.flush()
+            rows = [ContentRecord(target_id=target.id, aweme_id=str(n), local_path=str(path),
+                                  create_time=int(datetime.now().timestamp()) - 10,
+                                  download_status="downloading" if n == 2 else "done")
+                    for n, path in enumerate([video, shared, shared])]
+            session.add_all(rows)
+            session.flush()
+            ids = [row.id for row in rows]
+            session.add(PublishTask(media_json=json.dumps([str(shared)])))
+            session.commit()
+        result = (await self.client.post("/api/contents/batch-delete", json={"ids": ids})).json()
+        self.assertEqual(result["deleted"], 2)
+        self.assertEqual([item["id"] for item in result["failed"]], [ids[2]])
+        self.assertFalse(video.exists())
+        self.assertTrue(shared.exists())
+        listing = await self.client.get("/api/contents?active_benchmarks=true&paginate=true")
+        self.assertEqual(listing.json()["total"], 1)
+        with get_session() as session:
+            self.assertEqual(set(session.exec(select(ContentRecord.aweme_id))), {"0", "1", "2"})
+            self.assertEqual(selection_inputs(session, datetime.utcnow())[1], 1)
+            session.get(ContentRecord, ids[2]).download_status = "done"
+            session.commit()
+        self.assertEqual((await self.client.delete(f"/api/contents/{ids[2]}")).status_code, 200)
+        self.assertTrue(shared.exists())
 
     async def test_interrupted_download_is_recoverable_from_work_detail(self):
         now = datetime(2026, 12, 18, 2, 0)
@@ -414,6 +456,19 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
         self.assertTrue(replay.json()["replayed"])
         with get_session() as session:
             self.assertEqual(len(session.exec(select(PublishTask)).all()), 3)
+
+        copy = (await self.client.post(base + "/copy")).json()
+        self.assertNotEqual(copy["id"], draft_id)
+        self.assertEqual(copy["overrides"][str(ids[1])]["title"], "第二号专用标题")
+        removed = await self.client.post("/api/drafts/batch-delete", json={"ids":[draft_id]})
+        self.assertEqual(removed.json()["deleted"], 1)
+        self.assertEqual((await self.client.get(base)).status_code, 404)
+        asset = copy["assets"][copy["content"]["media"]]
+        self.assertEqual((await self.client.get(asset["url"])).content, b"video-fixture")
+        with get_session() as session:
+            tasks = session.exec(select(PublishTask)).all()
+            self.assertEqual(len(tasks), 3)
+            self.assertTrue(all(Path(json.loads(task.media_json)[0]).is_file() for task in tasks))
 
     async def test_article_asset_order_and_inbox_collision(self):
         payload = {"request_id":"article-fixture", "content":{"type":"article","title":"图文编排",

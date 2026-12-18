@@ -14,7 +14,7 @@ def member_route(route):
                         "/api/research/", "/api/topic-runs", "/api/topics", "/api/agent/channels")):
         return True
     if path.startswith("/api/contents/"):
-        return ("GET" in route.methods or path == "/api/contents/batch-download")
+        return ("GET" in route.methods or path in {"/api/contents/batch-download", "/api/contents/batch-delete"})
     return path in {
         "/api/inbox", "/api/accounts", "/api/account-works/{work_id}/metrics",
         "/api/accounts/{account_id}/works/sync", "/api/accounts/{account_id}/open-browser",

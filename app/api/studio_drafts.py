@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Literal
 import uuid
+import shutil
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
@@ -255,6 +256,50 @@ def update_draft(draft_id: str, body: DraftUpdate):
         session.commit()
         session.refresh(row)
         return _public(row)
+
+
+@router.post("/api/drafts/{draft_id}/copy")
+def copy_draft(draft_id: str):
+    with get_session() as session:
+        source = _draft(session, draft_id)
+        content = json.loads(source.content_json)
+        content["title"] = (content["title"] or "未命名草稿")[:196] + "（副本）"
+        # 副本独立持有素材，不继承来稿幂等键和发布记录。
+        row = StudioDraft(id=uuid.uuid4().hex, content_json=_json(content),
+                          targets_json=source.targets_json, overrides_json=source.overrides_json,
+                          topic_id=source.topic_id, assets_json=source.assets_json)
+        folder = _folder(row.id)
+        try:
+            assets = json.loads(row.assets_json)
+            if assets:
+                folder.mkdir(parents=True)
+            for key in assets:
+                shutil.copyfile(_asset_path(source, key), _asset_path(row, key))
+            result = _public(row)
+            session.add(row)
+            session.commit()
+        except Exception as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            if isinstance(exc, OSError):
+                raise HTTPException(409, "复制素材失败，请检查原文件和可用磁盘空间") from exc
+            raise
+        return result
+
+
+class DraftIds(StudioInput):
+    ids: list[str]
+
+
+@router.post("/api/drafts/batch-delete")
+def archive_drafts(body: DraftIds):
+    with get_session() as session:
+        rows = session.exec(select(StudioDraft).where(
+            StudioDraft.id.in_(body.ids), StudioDraft.archived.is_(False),
+        )).all()
+        for row in rows:
+            row.archived = True
+        session.commit()
+        return {"ok": True, "deleted": len(rows), "failed": []}
 
 
 @router.delete("/api/drafts/{draft_id}")

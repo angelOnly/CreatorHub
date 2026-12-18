@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {openLoginView} from "./loginView";
-import {api, useResource, PLATFORMS, WATCH_PLATFORMS, platformName, accountName, count, time,
+import {useCardActions, api, useResource, PLATFORMS, WATCH_PLATFORMS, platformName, accountName, count, time,
   I, Action, Alert, Art, Empty, Mark, Modal, Pager} from "./shared";
 
 const blankMetrics = {};
@@ -444,6 +444,7 @@ export function Works({own = false, filter, setFilter, accounts, sources, onTopi
       (selected ? "&target_id=" + selected : "");
   const {data, error} = useResource(source, reload, own ? 5000 : 10000);
   const items = data?.items || [];
+  const actions = useCardActions({items,filter:own + ":" + selected,refresh:() => setReload(n => n + 1)});
   const latest = useResource(!own && items.length ? "/api/studio/benchmark-metrics?" +
     new URLSearchParams(items.map(item => ["ids", item.id])) : null, reload).data || blankMetrics;
   const relevant = sources.filter(row => canCollect(row) && (!selected || String(row.id) === selected));
@@ -475,11 +476,13 @@ export function Works({own = false, filter, setFilter, accounts, sources, onTopi
         <select aria-label="每页作品数" value={size} onChange={e => {setSize(Number(e.target.value));setPage(1);}}>
           {[6,12,24].map(n => <option key={n} value={n}>每页 {n} 条</option>)}
         </select>
+        {!own && actions.controls}
         {own ? <Action className="outline" icon="refresh" onClick={sync} disabled={!filter || syncing}>同步作品</Action> :
-          <Action className="primary" icon="spark" onClick={onTopics}>去选题</Action>}
+          !actions.managing && <Action className="primary" icon="spark" onClick={onTopics}>去选题</Action>}
       </div>
     </div>
     <Alert error={error}/>{notice && <p className="studio-notice" role="status">{notice}</p>}
+    {!own && actions.feedback}
     {data ? <div className="gallery">
       {items.map(item => {
         const sourceName = own ? accountName(accounts.find(row => row.id === item.account_id) || {id:item.account_id}) :
@@ -487,8 +490,9 @@ export function Works({own = false, filter, setFilter, accounts, sources, onTopi
         const metrics = own ? item : latest[item.id] || blankMetrics;
         const title = item.title || item.desc || "未取得标题";
         return <article className="piece work" key={item.id}>
-          <button className="work-preview" type="button" aria-label={"预览 · " + title} onClick={() => setDetail(item)}/>
-          <OriginalWorkLink url={item.source_url} className="work-original"><I name="external"/>打开原作</OriginalWorkLink>
+          {!own && actions.card(item)}
+          {(own || !actions.managing) && <><button className="work-preview" type="button" aria-label={"预览 · " + title} onClick={() => setDetail(item)}/>
+          <OriginalWorkLink url={item.source_url} className="work-original"><I name="external"/>打开原作</OriginalWorkLink></>}
           <Art src={item.cover_url || null} kind={item.media_type} metric={metrics.play_count}
             showMissingPlays={!own && item.platform === "douyin"}/>
           <div className="tileBody"><div className="subline"><Mark platform={item.platform}/>{sourceName} · {time(item.create_time)}</div>

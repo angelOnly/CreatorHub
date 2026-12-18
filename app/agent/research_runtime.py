@@ -10,7 +10,7 @@ from sqlalchemy import update
 from sqlmodel import select
 
 from ..db import get_session
-from ..models import MonitorTarget, ResearchItem, ResearchRun, ResearchStep, Topic, TopicWork
+from ..models import ContentRecord, MonitorTarget, ResearchItem, ResearchRun, ResearchStep, Topic, TopicWork
 from ..services.research_data import active_benchmark_filters, dump, freeze_review, freeze_selection, iso
 from .providers import ModelError, ModelSession
 from .research_config import ResearchModel, model_signature, read_model_config, resolve_model
@@ -147,7 +147,13 @@ def resume(run_id):
             payloads = session.exec(select(ResearchItem.payload_json).where(
                 ResearchItem.run_id == run.id, ResearchItem.kind == "benchmark",
             ))
-            source_ids = {json.loads(payload)["metadata"].get("target_id") for payload in payloads}
+            materials = [json.loads(payload)["metadata"] for payload in payloads]
+            source_ids = {item.get("target_id") for item in materials}
+            if session.exec(select(ContentRecord.id).where(
+                ContentRecord.id.in_([item.get("content_id") for item in materials]),
+                ContentRecord.archived.is_(True),
+            )).first() is not None:
+                raise ResearchError("本轮引用的对标作品已删除，请重新生成选题")
             enabled_ids = set(session.exec(select(MonitorTarget.id).where(
                 MonitorTarget.id.in_(source_ids), *active_benchmark_filters(),
             )))

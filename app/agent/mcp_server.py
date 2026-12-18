@@ -1,15 +1,9 @@
-"""Optional stdio MCP bridge. It only calls local allowlisted read endpoints.
-
-Start CreatorHub and enable MCP queries first. Run in a separate Python
-environment with requirements-mcp.txt; this module never imports app.main,
-opens the database, starts a browser, or invokes a paid model.
-"""
+"""独立 stdio MCP 桥接，仅使用个人 API Key 调用工作台白名单查询。"""
 from __future__ import annotations
 
 import asyncio
 import json
 import os
-from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 import httpx
@@ -32,32 +26,27 @@ ALLOWED_TOOLS = frozenset({
 def validate_base(value: str) -> str:
     value = value.rstrip("/")
     parsed = urlsplit(value)
-    host = parsed.hostname or ""
-    try:
-        local = ip_address(host).is_loopback
-    except ValueError:
-        local = host == "localhost"
-    if (not local or parsed.scheme not in {"http", "https"} or parsed.username or parsed.password
+    if (not parsed.hostname or parsed.scheme not in {"http", "https"} or parsed.username or parsed.password
             or parsed.query or parsed.fragment or parsed.path not in {"", "/"}):
-        raise ValueError("CREATORHUB_URL 须为本机回环地址，不含路径或凭据")
+        raise ValueError("CREATORHUB_URL 须为工作台根地址，不含路径或凭据")
     parsed.port  # Validate malformed ports before creating a client.
     return value
 
 
 async def local_request(base: str, method: str, path: str, arguments=None):
     try:
-        token = os.environ.get("CREATORHUB_MCP_TOKEN", "").strip()
+        token = os.environ.get("CREATORHUB_API_KEY", "").strip()
         if not token:
-            raise ValueError("请在工作台接入说明生成只读查询令牌，设置 CREATORHUB_MCP_TOKEN")
+            raise ValueError("请在工作台设置中创建个人 API Key，设置 CREATORHUB_API_KEY")
         async with httpx.AsyncClient(base_url=validate_base(base), timeout=20,
                                      headers={"Authorization": "Bearer " + token},
                                      follow_redirects=False, trust_env=False) as client:
             response = await client.request(method, path, json=arguments)
         if response.status_code != 200:
-            raise ValueError(f"CreatorHub 返回 HTTP {response.status_code}；检查本地服务、MCP 开关和工具参数")
+            raise ValueError(f"CreatorHub 返回 HTTP {response.status_code}；检查工作台地址、CREATORHUB_API_KEY 和工具参数")
         return response.json()
     except httpx.HTTPError as exc:
-        raise ValueError("连接本地 CreatorHub 失败，请先启动工作台服务") from exc
+        raise ValueError("连接 CreatorHub 失败，请检查 CREATORHUB_URL 和工作台服务") from exc
 
 
 def build_server(base: str):
@@ -89,7 +78,7 @@ def build_server(base: str):
 async def serve():
     from mcp.server.stdio import stdio_server
 
-    server = build_server(os.environ.get("CREATORHUB_URL", "http://127.0.0.1:8000"))
+    server = build_server(os.environ.get("CREATORHUB_URL", "http://127.0.0.1:18766"))
     async with stdio_server() as (read, write):
         await server.run(read, write, server.create_initialization_options())
 

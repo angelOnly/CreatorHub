@@ -7,6 +7,7 @@ import asyncio
 import json
 import random
 
+from sqlalchemy import update, text
 from sqlmodel import select
 
 from app.browser import fetch_facebook_post_detail, fetch_rednote_note_detail, fetch_twitter_tweet_detail, fetch_xhs_note_detail, fetch_youtube_video_detail
@@ -27,6 +28,17 @@ from app.platforms.xhs import parse_note_detail
 from app.progress_hub import progress_hub
 from app.risk import OperationKind
 from app.settings import get_setting
+
+
+def claim_download(record_id: int) -> bool:
+    # 排队期间用户可能删除作品，下载前原子领取，删除与下载只能有一方先成功。
+    with get_session() as session:
+        result = session.execute(update(ContentRecord).where(
+            ContentRecord.id == record_id, ContentRecord.archived.is_(False),
+            ContentRecord.download_status.notin_(["done", "downloading"]),
+        ).values(download_status="downloading"))
+        session.commit()
+        return result.rowcount == 1
 
 
 class MediaDownloadMixin:
@@ -121,12 +133,8 @@ class MediaDownloadMixin:
         async with self._sem:
             if record_id in getattr(self, "_manual_dl_inflight", ()):
                 return
-            with get_session() as s:
-                rec = s.get(ContentRecord, record_id)
-                if rec is None or rec.download_status in {"done", "downloading"}:
-                    return
-                rec.download_status = "downloading"
-                s.add(rec); s.commit()
+            if not claim_download(record_id):
+                return
             title = str(getattr(aweme, "desc", "") or getattr(aweme, "aweme_id", "") or f"作品 #{record_id}")[:120]
             pf = str(getattr(aweme, "platform", "") or "")
             progress_hub.upsert(
@@ -195,8 +203,9 @@ class MediaDownloadMixin:
         """重新下载某条作品。抖音视频直链被拒绝时，重新读取一次同一作品。
         小红书:若当初连详情都没拿到(无媒体快照),这里会用 xsec_token 重新拉一次详情。"""
         with get_session() as s:
+            s.execute(text("BEGIN IMMEDIATE"))
             rec = s.get(ContentRecord, record_id)
-            if not rec:
+            if not rec or rec.archived:
                 return {"ok": False, "error": "记录不存在"}
             if rec.download_status == "downloading":
                 return {"ok": False, "error": "视频正在下载"}
@@ -754,7 +763,7 @@ class MediaDownloadMixin:
         with get_session() as s:
             for rid in record_ids:
                 rec = s.get(ContentRecord, rid)
-                if rec is None:
+                if rec is None or rec.archived:
                     missing += 1
                     continue
                 if rid in inflight or rec.download_status == "downloading":
@@ -845,7 +854,7 @@ class MediaDownloadMixin:
         with get_session() as s:
             rows = list(s.exec(
                 select(ContentRecord.id)
-                .where(ContentRecord.download_status == "failed")
+                .where(ContentRecord.archived.is_(False), ContentRecord.download_status == "failed")
                 .where((ContentRecord.media_type != "video") | (ContentRecord.duration <= MAX_BENCHMARK_VIDEO_SECONDS))
                 .where(ContentRecord.retry_count < MAX_AUTO_RETRY)).all())
             ids = []

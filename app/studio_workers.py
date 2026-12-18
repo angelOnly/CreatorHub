@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 
 log = logging.getLogger(__name__)
 SCOPE_FIELDS = ("type", "asgi", "http_version", "method", "scheme", "path", "raw_path",
-                "query_string", "root_path", "headers", "server", "client")
+                "creatorhub_api_key_authenticated", "query_string", "root_path", "headers", "server", "client")
 
 
 async def write_event(writer, event):

@@ -198,7 +198,8 @@ def selection_inputs(session, cutoff):
         MonitorTarget, and_(ContentRecord.target_id == MonitorTarget.id, ContentRecord.platform == MonitorTarget.platform),
     ).where(
         *active_benchmark_filters(), MonitorTarget.created_at <= cutoff,
-        ContentRecord.media_type == "video", ContentRecord.create_time.between(lower, upper),
+        ContentRecord.archived.is_(False), ContentRecord.media_type == "video",
+        ContentRecord.create_time.between(lower, upper),
         ContentRecord.duration <= MAX_BENCHMARK_VIDEO_SECONDS,
         ContentRecord.created_at <= cutoff,
     ).order_by(ContentRecord.create_time, ContentRecord.id)).all()
@@ -248,7 +249,8 @@ def freeze_selection(session, run, brief):
         ContentRecord, BenchmarkMetricSnapshot.content_id == ContentRecord.id,
     ).where(
         BenchmarkMetricSnapshot.captured_at <= run.cutoff_at,
-        ContentRecord.media_type == "video", ContentRecord.create_time.between(lower, upper),
+        ContentRecord.archived.is_(False), ContentRecord.media_type == "video",
+        ContentRecord.create_time.between(lower, upper),
         ContentRecord.duration <= MAX_BENCHMARK_VIDEO_SECONDS,
     ).order_by(BenchmarkMetricSnapshot.captured_at, BenchmarkMetricSnapshot.id)):
         snapshots.setdefault(snapshot.content_id, []).append({
