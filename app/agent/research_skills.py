@@ -1,4 +1,4 @@
-"""加载项目中的两个研究技能及其方法页。"""
+"""加载项目中的初筛、选题和复盘技能及其方法页。"""
 import hashlib
 import json
 from pathlib import Path
@@ -7,6 +7,7 @@ import yaml
 
 _ROOT = Path(__file__).resolve().parents[2] / "skills"
 _SKILLS = {
+    "screening": ("benchmark-content-screening", ()),
     "selection": ("benchmark-topic-selection", ()),
     "review": ("topic-review", ("作品表现分析", "选题复盘与经验沉淀")),
 }

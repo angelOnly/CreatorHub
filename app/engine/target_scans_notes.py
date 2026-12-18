@@ -10,6 +10,7 @@ from sqlmodel import select
 
 from app.browser import fetch_rednote_note_detail, fetch_rednote_notes, fetch_xhs_note_detail, fetch_xhs_notes
 from app.db import get_session
+from app.engine.benchmark_screening import screen_items
 from app.engine.monitor_helpers import _loads, _monitor_content_matches, _monitor_strategy, _should_download_monitor_aweme, log
 from app.models import ContentRecord, DouyinAccount, MonitorTarget
 from app.platforms.douyin.extract import Aweme
@@ -181,19 +182,21 @@ class NoteTargetScanMixin:
         new_records = []
         seen = set()
         detail_attempts = 0
-        filtered_count = 0
         detail_failures = 0
         consecutive_detail_failures = 0
         first_detail_error = None
         access_updates = {}
         default_note_source = "pc_feed" if browser_reads else "pc_user"
         next_long_pause = random.randint(3, 5)
-        for raw in briefs_raw:
+        # 列表只有笔记标题。初筛先于详情读取，已知笔记仍走原来的凭据刷新流程。
+        briefs = [brief for raw in briefs_raw if (brief := parse_note_brief(raw))]
+        texts = {b["note_id"]: (b["title"], "") for b in briefs if b["note_id"] not in known}
+        kept, screening = await screen_items("xhs", texts, detail_budget)
+        for brief in briefs:
             if error and classify_platform_error(error)[0] in {
                     RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
                 break
-            brief = parse_note_brief(raw)
-            if not brief or brief["note_id"] in seen:
+            if brief["note_id"] in seen:
                 continue
             if brief["note_id"] in known:
                 previous = failed_access.get(brief["note_id"])
@@ -202,9 +205,9 @@ class NoteTargetScanMixin:
                 if previous and token and (token, source) != previous[1:]:
                     access_updates[previous[0]] = (token, source)
                 continue
+            if brief["note_id"] not in kept:
+                continue
             seen.add(brief["note_id"])
-            if detail_budget and detail_attempts >= detail_budget:
-                break
             detail_attempts += 1
             if seen and len(seen) > 1:
                 if detail_attempts >= next_long_pause:
@@ -266,7 +269,7 @@ class NoteTargetScanMixin:
             else:
                 consecutive_detail_failures = 0
             if aw.medias and not _monitor_content_matches(aw, strategy):
-                filtered_count += 1
+                screening["filtered"] += 1
                 continue
             should_download = bool(aw.medias) and _should_download_monitor_aweme(
                 aw,
@@ -314,7 +317,7 @@ class NoteTargetScanMixin:
             len(briefs_raw),
             len(new_records),
             detail_attempts,
-            filtered_count,
+            screening["filtered"],
             f" 错误={error!r}" if error else "",
         )
 
@@ -362,7 +365,7 @@ class NoteTargetScanMixin:
                                for rec, aw, should_download in new_records
                                if should_download))
         return {"ok": not error, "new": len(new_records), "error": error,
-                "scanned": detail_attempts, "filtered": filtered_count,
+                "scanned": detail_attempts, **screening,
                 "captured": len(captured), "failed": detail_failures,
                 "partial": bool(captured and error), "refreshed": refreshed_access}
 
@@ -530,19 +533,21 @@ class NoteTargetScanMixin:
         new_records = []
         seen = set()
         detail_attempts = 0
-        filtered_count = 0
         detail_failures = 0
         consecutive_detail_failures = 0
         first_detail_error = None
         access_updates = {}
         default_note_source = "pc_feed" if use_browser else "pc_user"
         next_long_pause = random.randint(3, 5)
-        for raw in briefs_raw:
+        # 列表只有笔记标题。初筛先于详情读取，已知笔记仍走原来的凭据刷新流程。
+        briefs = [brief for raw in briefs_raw if (brief := parse_rednote_brief(raw))]
+        texts = {b["note_id"]: (b["title"], "") for b in briefs if b["note_id"] not in known}
+        kept, screening = await screen_items("rednote", texts, detail_budget)
+        for brief in briefs:
             if error and classify_platform_error(error)[0] in {
                     RiskCategory.RISK, RiskCategory.AUTH, RiskCategory.NETWORK}:
                 break
-            brief = parse_rednote_brief(raw)
-            if not brief or brief["note_id"] in seen:
+            if brief["note_id"] in seen:
                 continue
             if brief["note_id"] in known:
                 previous = failed_access.get(brief["note_id"])
@@ -551,9 +556,9 @@ class NoteTargetScanMixin:
                 if previous and token and (token, source) != previous[1:]:
                     access_updates[previous[0]] = (token, source)
                 continue
+            if brief["note_id"] not in kept:
+                continue
             seen.add(brief["note_id"])
-            if detail_budget and detail_attempts >= detail_budget:
-                break
             detail_attempts += 1
             if len(seen) > 1:
                 if detail_attempts >= next_long_pause:
@@ -620,7 +625,7 @@ class NoteTargetScanMixin:
             else:
                 consecutive_detail_failures = 0
             if aw.medias and not _monitor_content_matches(aw, strategy):
-                filtered_count += 1
+                screening["filtered"] += 1
                 continue
             should_download = bool(aw.medias) and _should_download_monitor_aweme(
                 aw,
@@ -703,6 +708,6 @@ class NoteTargetScanMixin:
             rec.id, aw, base_dir, proxy, referer="https://www.rednote.com/"
         ) for rec, aw, should_download in new_records if should_download))
         return {"ok": not error, "new": len(new_records), "error": error,
-                "scanned": detail_attempts, "filtered": filtered_count,
+                "scanned": detail_attempts, **screening,
                 "captured": len(captured), "failed": detail_failures,
                 "partial": bool(captured and error), "refreshed": refreshed_access}

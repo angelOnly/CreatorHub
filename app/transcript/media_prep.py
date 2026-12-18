@@ -983,34 +983,23 @@ def _compute_cut_boundaries(
     total_duration: float,
     midpoints: list[float],
     *,
-    target_chunk_sec: float = 480.0,
-    window_sec: float = 75.0,
+    max_seconds: float,
 ) -> list[tuple[float, float]]:
     if total_duration <= 0:
         return [(0.0, 0.0)]
-    if total_duration <= target_chunk_sec * 1.15:
-        return [(0.0, total_duration)]
-
-    boundaries = [0.0]
-    cursor = 0.0
-    while (total_duration - cursor) > target_chunk_sec * 1.15:
-        ideal = cursor + target_chunk_sec
-        candidates = [
-            pt for pt in midpoints
-            if (ideal - window_sec) <= pt <= min(total_duration - 20.0, ideal + window_sec)
-        ]
-        if candidates:
-            chosen = min(candidates, key=lambda pt: abs(pt - ideal))
-        else:
-            chosen = min(total_duration - 15.0, ideal)
-        if chosen <= cursor + 15.0:
-            chosen = min(total_duration, cursor + target_chunk_sec)
-        boundaries.append(round(chosen, 2))
-        cursor = boundaries[-1]
-        if cursor >= total_duration - 5.0:
-            break
-    boundaries.append(round(total_duration, 2))
-    return [(boundaries[i], boundaries[i + 1]) for i in range(len(boundaries) - 1) if boundaries[i + 1] > boundaries[i]]
+    # 均分后就近找静音，约束前后片长，避免刚超过上限就留一小截尾音。
+    start = 0.0
+    spans = []
+    for remaining in range(math.ceil(total_duration / max_seconds), 1, -1):
+        ideal = start + (total_duration - start) / remaining
+        earliest = max(ideal - 20, total_duration - (remaining - 1) * max_seconds)
+        latest = min(ideal + 20, start + max_seconds)
+        pauses = (pt for pt in midpoints if earliest <= pt <= latest)
+        end = round(min(pauses, key=lambda pt: abs(pt - ideal), default=ideal), 2)
+        spans.append((start, end))
+        start = end
+    spans.append((start, total_duration))
+    return spans
 
 
 def extract_and_slice_audio(
@@ -1019,11 +1008,10 @@ def extract_and_slice_audio(
     work_dir: Path,
     max_single_bytes: int = 19 * 1024 * 1024,
     max_single_seconds: float = 600.0,
-    target_chunk_seconds: float = 480.0,
     timeout: float = 300.0,
     cancel_event: threading.Event | None = None,
 ) -> tuple[list[AudioChunk], float, bool]:
-    """抽取 16kHz 单声道 MP3，并在超过 20MB 或 10 分钟时结合静音检测自动切片。
+    """抽取 16kHz 单声道 MP3，超出时长或体积上限时优先在静音处切片。
 
     返回: (chunks, duration_seconds, has_audio)
     """
@@ -1074,7 +1062,7 @@ def extract_and_slice_audio(
         ], duration, True
 
     # 超长或超体积音频：优先按静音点平滑分段，失败则固定时长切片
-    eff_target = target_chunk_seconds
+    eff_target = max_single_seconds
     if full_size > max_single_bytes and duration > 0:
         bytes_per_sec = full_size / duration
         safe_sec_by_size = max(120.0, (max_single_bytes * 0.85) / max(1.0, bytes_per_sec))
@@ -1087,7 +1075,7 @@ def extract_and_slice_audio(
     except Exception:
         midpoints = []
 
-    spans = _compute_cut_boundaries(duration, midpoints, target_chunk_sec=eff_target)
+    spans = _compute_cut_boundaries(duration, midpoints, max_seconds=eff_target)
     chunks: list[AudioChunk] = []
     for idx, (start_s, end_s) in enumerate(spans):
         if cancel_event and cancel_event.is_set():
@@ -1107,17 +1095,10 @@ def extract_and_slice_audio(
             log_file=work_dir / f"slice_{idx:03d}.log",
             timeout=rem,
         )
-        if c_code == 0 and chunk_path.is_file() and chunk_path.stat().st_size > 0:
-            chunks.append(
-                AudioChunk(
-                    path=chunk_path,
-                    offset=round(start_s, 2),
-                    duration=round(seg_dur, 2),
-                    size_bytes=chunk_path.stat().st_size,
-                )
-            )
-    if not chunks:
-        return [AudioChunk(path=full_mp3, offset=0.0, duration=duration, size_bytes=full_size)], duration, True
+        if c_code or not chunk_path.is_file() or not chunk_path.stat().st_size:
+            raise MediaPrepError(f"第 {idx + 1}/{len(spans)} 段音频切分失败，请重新提取逐字稿")
+        chunks.append(AudioChunk(path=chunk_path, offset=start_s, duration=round(seg_dur, 2),
+                                 size_bytes=chunk_path.stat().st_size))
     return chunks, duration, True
 
 

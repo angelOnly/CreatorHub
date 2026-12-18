@@ -15,7 +15,7 @@ from sqlmodel import select
 from app.api import topics
 from app.agent import research_runtime, research_tools
 from app.agent.config import SettingsUpdate, activate_channel, save_channel
-from app.agent.providers import ModelError, Turn
+from app.agent.providers import ModelError, ModelSession, Turn
 from app.agent.research_config import ResearchModel, read_model_config, resolve_model, save_model_config, seed_research_model
 from app.db import get_session, init_db
 from app.models import (
@@ -117,6 +117,26 @@ class ResearchTests(IsolatedAsyncioTestCase):
         activate_channel(save_channel(SettingsUpdate(base_url="https://chat.example", model="chat-only",
                                                       enabled=True), create=True)["channel"]["id"])
         save_model_config(ResearchModel(channel_id=research["id"], model="research-only", context_tokens=128_000))
+
+    async def test_screening_keeps_unresolved_works(self):
+        from app.engine.benchmark_screening import screen_items
+        self.configure_model()
+        texts = {"1": ("", "这算啥事"), "2": ("", "家居好物")}
+        with patch.object(ModelSession, "complete") as model:
+            kept, _ = await screen_items("douyin", texts, 0)
+            self.assertEqual(kept, set(texts))
+            model.assert_not_called()
+            await self.client.put("/api/me/positioning", json={"version": 0, "markdown": "民生解读"})
+            # 故意返回缺项和错号，避免模型把不相干的过滤决定套到本批作品上。
+            model.return_value = Turn(text='{"items":[{"id":"douyin/3","decision":"exclude","reason":"广告"}]}')
+            kept, stats = await screen_items("douyin", texts, 0)
+            self.assertEqual(kept, set(texts))
+            self.assertTrue(stats["screening_note"])
+            model.side_effect = ModelError("服务暂时不可用")
+            kept, stats = await screen_items("douyin", texts, 1)
+            self.assertEqual(kept, {"1"})
+            self.assertTrue(stats["screening_note"])
+            self.assertEqual(model.await_count, 2)
 
     async def test_preset_reports_missing_credentials_and_preserves_saved_key(self):
         with patch.dict("os.environ", {"DEEPSEEK_API_KEY": ""}):

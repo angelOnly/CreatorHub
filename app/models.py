@@ -391,6 +391,16 @@ class NotificationChannel(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class BenchmarkExclusion(SQLModel, table=True):
+    """当前工作区已排除的作品，不进入作品库和下载队列。"""
+    platform: str = Field(primary_key=True)
+    aweme_id: str = Field(primary_key=True)
+    positioning_version: int
+    text_hash: str
+    reason: str
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class ContentRecord(SQLModel, table=True):
     """抓到的一条作品/笔记。"""
     id: Optional[int] = Field(default=None, primary_key=True)

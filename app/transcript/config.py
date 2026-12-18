@@ -777,6 +777,8 @@ def resolve_runtime_asr(
         "proxy_mode": cfg.proxy_mode,
         "proxy_url": cfg.proxy_url,
         "provider_label": provider_label,
+        "builtin_whisper": bool(base_url and cfg.asr_source == "custom"
+                                and base_url == os.getenv("CREATORHUB_WHISPER_URL", "").strip()),
         "auto_reused": auto_reused,
     }
 

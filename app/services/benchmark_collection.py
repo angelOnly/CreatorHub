@@ -84,6 +84,8 @@ async def _collect(engine, targets):
                 status = "completed"
                 reason = ""
             results.append({"target_id": target_id, "status": status, "reason": str(reason)[:400],
+                            "ai_filtered": result.get("ai_filtered", 0),
+                            "screening_note": result.get("screening_note", ""),
                             "new": result.get("new") or 0, "signal": result.get("signal"),
                             "next_allowed_at": result.get("next_allowed_at")})
             progress_hub.upsert(_KEY, current=len(results), extra={"results": list(results)})

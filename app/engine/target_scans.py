@@ -11,7 +11,8 @@ from app.browser import fetch_channels_works, fetch_ks_videos, fetch_videos
 from app.browser.tiktok_fetcher import fetch_tiktok_profile_works
 from app.db import get_session
 from app.engine.cadence import periodic_deadline, row_deadline
-from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_fetch_item_cap, _monitor_strategy, _round_robin_by_account, _select_channels_awemes, _select_douyin_awemes, _select_ks_awemes, _select_tiktok_awemes, _should_download_monitor_aweme, _tiktok_download_session, _utc_ts, log
+from app.engine.benchmark_screening import screen_candidates
+from app.engine.monitor_helpers import _douyin_scan_since, _monitor_fetch_item_cap, _monitor_strategy, _round_robin_by_account, _select_channels_awemes, _select_douyin_awemes, _select_ks_awemes, _select_tiktok_awemes, _should_download_monitor_aweme, _tiktok_download_session, _utc_ts, log
 from app.models import BenchmarkMetricSnapshot, ContentRecord, DouyinAccount, MAX_BENCHMARK_VIDEO_SECONDS, MonitorTarget
 from app.platforms.channels import ChannelsProtocolClient, parse_self_user as parse_channels_self_user
 from app.platforms.douyin import DouyinClient, cookie_from_state as dy_cookie_from_state
@@ -263,15 +264,8 @@ class TargetScanMixin:
         new_records = []
         selected = _select_douyin_awemes(
             items, quality, should_backfill, scan_since, backfill_count)
-        filtered_count = 0
-        for aw in selected:
-            if aw.aweme_id in known:
-                continue
-            if not _monitor_content_matches(aw, strategy):
-                filtered_count += 1
-                continue
-            if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
-                break
+        matched, screening = await screen_candidates("douyin", selected, strategy, known)
+        for aw in matched:
             # 抖音视频先保存实采指标，通过选题入围条件后由后台排队下载。
             should_download = aw.media_type != "video" and _should_download_monitor_aweme(
                 aw,
@@ -345,7 +339,7 @@ class TargetScanMixin:
                                for rec, aw, should_download in new_records
                                if should_download))
         return {"ok": not error, "new": len(new_records), "error": error,
-                "scanned": len(selected), "filtered": filtered_count,
+                "scanned": len(selected), **screening,
                 "backfill_count": backfill_count}
 
     # ── 快手:创作者作品监控(浏览器拦截 GraphQL,与抖音同范式)──
@@ -395,15 +389,8 @@ class TargetScanMixin:
         selected = _select_ks_awemes(
             items, quality, should_backfill, scan_since, backfill_count)
         new_records = []
-        filtered_count = 0
-        for aw in selected:
-            if aw.aweme_id in known:
-                continue
-            if not _monitor_content_matches(aw, strategy):
-                filtered_count += 1
-                continue
-            if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
-                break
+        matched, screening = await screen_candidates("kuaishou", selected, strategy, known)
+        for aw in matched:
             should_download = _should_download_monitor_aweme(
                 aw,
                 auto_download=auto_download,
@@ -458,7 +445,7 @@ class TargetScanMixin:
                                for rec, aw, should_download in new_records
                                if should_download))
         return {"ok": not error, "new": len(new_records), "error": error,
-                "scanned": len(selected), "filtered": filtered_count,
+                "scanned": len(selected), **screening,
                 "backfill_count": backfill_count}
 
     async def _scan_tiktok_target_locked(self, target_id: int) -> dict:
@@ -588,15 +575,8 @@ class TargetScanMixin:
         selected = _select_tiktok_awemes(
             items, quality, should_backfill, scan_since, backfill_count)
         new_records = []
-        filtered_count = 0
-        for aw in selected:
-            if aw.aweme_id in known:
-                continue
-            if not _monitor_content_matches(aw, strategy):
-                filtered_count += 1
-                continue
-            if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
-                break
+        matched, screening = await screen_candidates("tiktok", selected, strategy, known)
+        for aw in matched:
             wants_download = _should_download_monitor_aweme(
                 aw,
                 auto_download=auto_download,
@@ -658,7 +638,7 @@ class TargetScanMixin:
             referer=aw.source_url or tiktok_profile_url(unique_id))
             for rec, aw, should_download in new_records if should_download))
         return {"ok": not error, "new": len(new_records), "error": error,
-                "scanned": len(selected), "filtered": filtered_count,
+                "scanned": len(selected), **screening,
                 "backfill_count": backfill_count}
 
     # ── 视频号:创作者主页作品监控(优先微信 Finder 本地 CDP 协议 + WxIsaac64 解密下载)──
@@ -755,15 +735,8 @@ class TargetScanMixin:
         selected = _select_channels_awemes(
             items, quality, should_backfill, scan_since, backfill_count)
         new_records = []
-        filtered_count = 0
-        for aw in selected:
-            if aw.aweme_id in known:
-                continue
-            if not _monitor_content_matches(aw, strategy):
-                filtered_count += 1
-                continue
-            if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
-                break
+        matched, screening = await screen_candidates("shipinhao", selected, strategy, known)
+        for aw in matched:
             wants_download = _should_download_monitor_aweme(
                 aw,
                 auto_download=auto_download,
@@ -838,7 +811,7 @@ class TargetScanMixin:
             if should_download
         ))
         return {"ok": not error, "new": len(new_records), "error": error,
-                "scanned": len(selected), "filtered": filtered_count,
+                "scanned": len(selected), **screening,
                 "backfill_count": backfill_count}
 
     def _mark_target_skip(self, target_id: int, msg: str) -> dict:

@@ -37,6 +37,7 @@ function Profile() {
     }}>
       <label>共用账号定位<textarea rows={12} aria-label="账号定位 Markdown" value={saved.markdown}
         placeholder="直接粘贴 Markdown 原文" onChange={e=>setSaved({...saved,markdown:e.target.value})}/></label>
+      <small>保存后，手动和定时采集会将这份定位与新作品的标题、文案交给工作区模型初筛，可能产生模型费用。留空时跳过初筛。生成选题也会使用这份定位。</small>
       <div className="toolbar"><button type="submit" className="primary">保存定位</button><span role="status">{notice}</span></div>
     </form>}
   </div>;

@@ -14,11 +14,13 @@ import httpx
 from sqlmodel import select
 
 from app import runtime
-from app.api import contents, monitors, pages, studio_data, studio_drafts
+from app.api import contents, monitors, pages, studio_data, studio_drafts, topics
+from app.agent.providers import ModelSession, Turn
+from app.agent.research_config import seed_research_model
 from app.browser.fetcher import exact_douyin_user
 from app.db import get_session, init_db
 from app.engine.monitor import MonitorEngine
-from app.models import AccountWork, BenchmarkMetricSnapshot, ContentRecord, ContentTranscript, DouyinAccount, MonitorTarget, PublishTask
+from app.models import AccountWork, BenchmarkExclusion, BenchmarkMetricSnapshot, ContentRecord, ContentTranscript, DouyinAccount, MonitorTarget, PublishTask
 from app.platforms.douyin.extract import Aweme, MediaItem, PUBLIC_WORKS_METRIC_SOURCE
 from app.progress_hub import ProgressHub
 from app.services.share_native import DouyinDownloadSource
@@ -77,6 +79,7 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
         app.include_router(studio_data.router)
         app.include_router(contents.router)
         app.include_router(monitors.router)
+        app.include_router(topics.router)
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:18766")
 
     async def asyncTearDown(self):
@@ -159,6 +162,55 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
         self.assertEqual(latest, detail["snapshots"][0])
         self.assertIsNone(latest["play_count"])
         self.assertEqual((latest["like_count"], latest["share_count"]), (23, 0))
+
+    async def test_screening_uses_saved_positioning_before_storage(self):
+        account_id = self.add_accounts()[0]
+        with get_session() as session:
+            target = MonitorTarget(sec_uid="test", account_id=account_id, initial_backfill_count=-1,
+                                   download_enabled=False)
+            session.add(target)
+            session.flush()
+            target_id = target.id
+            session.commit()
+        seed_research_model()
+        result = await self.client.put("/api/research/model", json={
+            "base_url": "https://model.example/v1", "model": "test", "api_key": "test"})
+        self.assertEqual(result.status_code, 200, result.text)
+        first = (await self.client.put("/api/me/positioning", json={
+            "version": 0, "markdown": "# 热点解说\n关注消费者权益，不做商品推荐。"})).json()
+        videos = [{"aweme_id": key, "desc": desc, "create_time": int(datetime.now(timezone.utc).timestamp()),
+                   "statistics": {"digg_count": 180}, "video": {"duration": 40000,
+                   "play_addr": {"url_list": ["https://media.example/test.mp4"]}}}
+                  for key, desc in [("101", "垃圾袋 #家居好物分享"), ("102", "垃圾袋抽检结果")]]
+        requests = []
+
+        async def complete(model, tools):
+            packet = json.loads(model.history[-1]["content"])
+            requests.append(packet)
+            return Turn(text=json.dumps({"items": [
+                {"id": item["id"], "decision": "exclude" if item["id"] == "douyin/101"
+                 and packet["positioning"] == first else "keep", "reason": "商品推荐" if
+                 item["id"] == "douyin/101" else "消费者权益"} for item in packet["items"]]}))
+
+        engine = MonitorEngine(runtime.cfg, SimpleNamespace())
+        with (patch("app.engine.target_scans.resolve_transport", return_value={"effective_mode":"browser"}),
+              patch("app.engine.target_scans.fetch_videos", return_value=(videos, None, "")),
+              patch.object(ModelSession, "complete", new=complete), patch.object(engine, "_notify_new")):
+            scan = await engine._scan_target_locked(target_id)
+            self.assertEqual((scan["new"], scan["ai_filtered"]), (1, 1))
+            self.assertEqual(requests[0]["positioning"], first)
+            self.assertEqual({w["desc"] for w in requests[0]["items"]}, {v["desc"] for v in videos})
+            with get_session() as session:
+                self.assertEqual(session.exec(select(ContentRecord.aweme_id)).all(), ["102"])
+                self.assertEqual(session.exec(select(BenchmarkExclusion.reason)).all(), ["商品推荐"])
+                self.assertEqual(len(session.exec(select(BenchmarkMetricSnapshot)).all()), 1)
+            await engine._scan_target_locked(target_id)
+            self.assertEqual(len(requests), 1)
+            second = (await self.client.put("/api/me/positioning", json={
+                "version": first["version"], "markdown": "家居好物推荐"})).json()
+            self.assertEqual((await engine._scan_target_locked(target_id))["new"], 1)
+            self.assertEqual(requests[-1]["positioning"], second)
+            self.assertEqual([w["id"] for w in requests[-1]["items"]], ["douyin/101"])
 
     async def test_benchmark_skips_long_videos_before_storage(self):
         account_id = self.add_accounts()[0]

@@ -8,7 +8,8 @@ from sqlmodel import select
 
 from app.browser import fetch_bili_videos, fetch_facebook_comments, fetch_facebook_search, fetch_facebook_user_posts, fetch_ig_posts, fetch_twitter_comments, fetch_twitter_search, fetch_twitter_user_tweets, fetch_youtube_channel_videos, fetch_youtube_comments, fetch_youtube_search
 from app.db import get_session
-from app.engine.monitor_helpers import _douyin_scan_since, _monitor_content_matches, _monitor_fetch_item_cap, _monitor_strategy, _should_download_monitor_aweme, _utc_ts
+from app.engine.benchmark_screening import screen_candidates
+from app.engine.monitor_helpers import _douyin_scan_since, _monitor_fetch_item_cap, _monitor_strategy, _should_download_monitor_aweme, _utc_ts
 from app.models import ContentRecord, DouyinAccount, MonitorTarget
 from app.platforms.bilibili import BilibiliClient, cookie_map_from_state as bili_cookie_map, parse_bili_aweme
 from app.platforms.douyin.extract import Aweme
@@ -135,15 +136,10 @@ class SocialTargetScanMixin:
                 candidates = [a for a in candidates if not a.create_time or a.create_time >= scan_since]
 
             new_records = []
-            filtered_count = 0
+            matched_awemes, screening = await screen_candidates("bilibili", candidates, strategy)
             from app.pacing import PagePacer as _BiliPlayPacer
             play_pacer = _BiliPlayPacer(0.45, long_pause_every=(5, 8), long_pause_range=(1.2, 2.5))
-            for aw in candidates:
-                if not _monitor_content_matches(aw, strategy):
-                    filtered_count += 1
-                    continue
-                if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
-                    break
+            for aw in matched_awemes:
                 should_download = _should_download_monitor_aweme(
                     aw,
                     auto_download=auto_download,
@@ -251,7 +247,7 @@ class SocialTargetScanMixin:
             "new": len(new_records),
             "new_works": len(new_records),
             "scanned": len(candidates),
-            "filtered": filtered_count,
+            **screening,
             "backfill_count": backfill_count,
             "error": error,
         }
@@ -401,13 +397,8 @@ class SocialTargetScanMixin:
                 candidates = [a for a in candidates if not a.create_time or a.create_time >= scan_since]
 
             new_records = []
-            filtered_count = 0
-            for aw in candidates:
-                if not _monitor_content_matches(aw, strategy):
-                    filtered_count += 1
-                    continue
-                if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
-                    break
+            matched_awemes, screening = await screen_candidates("instagram", candidates, strategy)
+            for aw in matched_awemes:
                 should_download = _should_download_monitor_aweme(
                     aw,
                     auto_download=auto_download,
@@ -505,7 +496,7 @@ class SocialTargetScanMixin:
             "new": len(new_records),
             "new_works": len(new_records),
             "scanned": len(candidates),
-            "filtered": filtered_count,
+            **screening,
             "backfill_count": backfill_count,
             "error": error,
         }
@@ -743,14 +734,9 @@ class SocialTargetScanMixin:
             timeout=self.cfg.engine.request_timeout_seconds,
         )
         new_records = []
-        filtered_count = 0
+        matched_awemes, screening = await screen_candidates("twitter", candidates, strategy)
         async with tcli.session_scope():
-            for aw in candidates:
-                if not _monitor_content_matches(aw, strategy):
-                    filtered_count += 1
-                    continue
-                if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
-                    break
+            for aw in matched_awemes:
                 should_download = _should_download_monitor_aweme(
                     aw,
                     auto_download=auto_download,
@@ -849,7 +835,7 @@ class SocialTargetScanMixin:
             "new": len(new_records),
             "new_works": len(new_records),
             "scanned": len(candidates),
-            "filtered": filtered_count,
+            **screening,
             "backfill_count": backfill_count,
             "error": error,
         }
@@ -1188,14 +1174,9 @@ class SocialTargetScanMixin:
             timeout=self.cfg.engine.request_timeout_seconds,
         )
         new_records = []
-        filtered_count = 0
+        matched_awemes, screening = await screen_candidates("facebook", candidates, strategy)
         async with fcli.session_scope():
-            for aw in candidates:
-                if not _monitor_content_matches(aw, strategy):
-                    filtered_count += 1
-                    continue
-                if strategy["max_items"] and len(new_records) >= strategy["max_items"]:
-                    break
+            for aw in matched_awemes:
                 should_download = _should_download_monitor_aweme(
                     aw,
                     auto_download=auto_download,
@@ -1292,7 +1273,7 @@ class SocialTargetScanMixin:
             "new": len(new_records),
             "new_works": len(new_records),
             "scanned": len(candidates),
-            "filtered": filtered_count,
+            **screening,
             "backfill_count": backfill_count,
             "error": error,
         }
@@ -1558,16 +1539,7 @@ class SocialTargetScanMixin:
             candidates = [a for a in candidates if not a.create_time or a.create_time >= scan_since]
 
         new_records = []
-        filtered_count = 0
-        matched_awemes: list[Aweme] = []
-        for aw in candidates:
-            if not _monitor_content_matches(aw, strategy):
-                filtered_count += 1
-                continue
-            if strategy["max_items"] and len(matched_awemes) >= strategy["max_items"]:
-                break
-            matched_awemes.append(aw)
-
+        matched_awemes, screening = await screen_candidates("youtube", candidates, strategy)
         # YouTube 搜索/频道列表页不返回点赞数与总评论数，对本次命中的新视频补查详情页元数据
         need_enrich = [aw for aw in matched_awemes if aw.like_count == 0 or aw.comment_count == 0]
         if need_enrich:
@@ -1677,7 +1649,7 @@ class SocialTargetScanMixin:
             "new": len(new_records),
             "new_works": len(new_records),
             "scanned": len(candidates),
-            "filtered": filtered_count,
+            **screening,
             "backfill_count": backfill_count,
             "error": error,
         }

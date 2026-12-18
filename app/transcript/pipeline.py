@@ -515,6 +515,7 @@ async def _execute_transcript_job(
                                     extract_and_slice_audio,
                                     ctx.local_files[0],
                                     work_dir=Path(tmp_dir),
+                                    max_single_seconds=180 if source_kind == "monitor" else 600,
                                     cancel_event=cancel_event,
                                 )
                                 if probed_dur > 0:

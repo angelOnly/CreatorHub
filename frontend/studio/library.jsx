@@ -155,10 +155,13 @@ function VerificationActions({account, onClear}) {
 }
 
 const canCollect = row => !!(row.enabled && row.sec_uid && row.account_id);
-const collectionResult = result => result.status === "completed" ?
-  "采集完成 · 新增 " + result.new + " 条" :
-  result.status === "partial" ? result.reason + " · 新增 " + result.new + " 条" :
-  (result.status === "skipped" ? "已跳过 · " : "采集未成功 · ") + result.reason;
+function collectionResult(result) {
+  const label = result.status === "completed" ? "采集完成" :
+    result.status === "partial" ? result.reason :
+    (result.status === "skipped" ? "已跳过 · " : "采集未成功 · ") + result.reason;
+  return [label, ["completed","partial"].includes(result.status) && "新增 " + result.new + " 条",
+    result.ai_filtered > 0 && "AI 过滤 " + result.ai_filtered + " 条", result.screening_note].filter(Boolean).join(" · ");
+}
 
 function CollectionProgress({batch, submitting, sources, login}) {
   if (submitting) return <p className="studio-notice" role="status">正在提交采集任务…</p>;
@@ -174,8 +177,10 @@ function CollectionProgress({batch, submitting, sources, login}) {
   const completed = results.filter(row=>row.status === "completed").length;
   const allSkipped = !running && skipped === batch.total;
   const newWorks = results.reduce((sum, row)=>sum + row.new, 0);
+  const filtered = results.reduce((sum, row)=>sum + (row.ai_filtered || 0), 0);
   const issues = new Map();
   for (const row of results) {
+    if (row.screening_note) issues.set(row.screening_note, (issues.get(row.screening_note) || 0) + 1);
     if (row.status === "completed" || !row.reason) continue;
     issues.set(row.reason, (issues.get(row.reason) || 0) + 1);
   }
@@ -184,6 +189,7 @@ function CollectionProgress({batch, submitting, sources, login}) {
       <strong>{running ? "正在采集对标作品" : batch.status === "canceled" ? "本轮采集已停止" :
         allSkipped ? "本轮全部跳过" : "本轮采集已结束"}</strong>
       <span>已处理 {batch.current} / {batch.total} · 成功 {completed} 个 · 跳过 {skipped} 个 · 新增 {newWorks} 条
+        {!!filtered && " · AI 过滤 " + filtered + " 条"}
         {!!incomplete && " · 未完整采集 " + incomplete + " 个"}</span>
       {running && <small>{active ? "当前 " + active + " · " : ""}
         {batch.next_allowed_at ? "等待读取间隔，预计 " + time(batch.next_allowed_at) + " 继续" :
@@ -406,7 +412,8 @@ function WorkDetail({record, own, close}) {
             {data.media_status === "failed" ? "重试下载视频" : "下载视频"}
           </Action>}
       </div>{data?.transcript && <small>{data.transcript_corrected ? "模型已纠错" : "原始转写，尚未纠错"}{extracting ? " · 正在纠错…" : ""}</small>}
-      {status === "failed" && data?.transcript_error && <Alert error={data.transcript_error}/>}
+      {status === "failed" && data?.transcript && data.transcript_error &&
+        <Alert error={"已保留原始转写，纠错未完成。" + data.transcript_error}/>}
       <p className="extract">{data?.transcript || (extracting ? "正在提取…" :
         trackingDownload ? "正在等待视频下载完成…" :
         data && !data.local_video ? data.media_error || "需要先下载视频才能提取逐字稿" :

@@ -12,6 +12,8 @@ import asyncio
 import base64
 import io
 import json
+import logging
+import math
 import threading
 import time
 from typing import Any, Callable
@@ -32,6 +34,9 @@ from .config import (
     resolve_httpx_proxy_kwargs,
 )
 from .media_prep import AudioChunk, expand_coarse_segments, split_text_into_timed_segments
+
+
+_LOG = logging.getLogger(__name__)
 
 
 class TranscriptAsrError(RuntimeError):
@@ -73,6 +78,22 @@ def _format_timeout_hint(proxy_mode: str, target_url: str, label: str = "语音�
             p_txt = f"（检测到系统代理 {sys_p}）" if sys_p else ""
             return f"连接{label}直连超时{p_txt}：本机开启了代理/Fake-IP 网络接管，请将「网络访问方式」切换为「跟随本机系统代理」后保存重试"
     return f"连接{label}超时，请检查接口地址与网络代理设置"
+
+
+def _asr_request_error(exc: httpx.HTTPError, timeout: httpx.Timeout) -> TranscriptAsrError:
+    if isinstance(exc, httpx.ConnectTimeout):
+        detail = f"工作台在 {timeout.connect:g} 秒内未连上语音转写服务，请检查服务状态和地址"
+    elif isinstance(exc, httpx.ReadTimeout):
+        detail = f"已连接语音转写服务，连续 {timeout.read:g} 秒未收到响应，工作台已停止等待。服务可能仍在排队或识别"
+    elif isinstance(exc, httpx.WriteTimeout):
+        detail = f"音频上传连续 {timeout.write:g} 秒没有进展，工作台已停止上传，请检查服务接收状态"
+    elif isinstance(exc, httpx.PoolTimeout):
+        detail = f"工作台等待空闲连接超过 {timeout.pool:g} 秒，本次未发出转写请求"
+    elif isinstance(exc, httpx.ConnectError):
+        detail = "无法建立语音转写连接，请检查服务是否启动及地址是否正确"
+    else:
+        detail = f"语音转写通信异常（{type(exc).__name__}），请检查服务运行状态"
+    return TranscriptAsrError(detail)
 
 
 def _asr_http_error(status: int, secrets: tuple[str, ...], detail_hint: str = "") -> TranscriptAsrError:
@@ -132,8 +153,10 @@ def _parse_asr_payload(
                 if not s_txt:
                     continue
                 try:
-                    st = max(0.0, float(seg.get("start") or 0.0)) + offset
-                    ed = max(st, float(seg.get("end") or st + 1.5)) + offset
+                    # 先在片内比较起止时间，再统一换算到全片，避免结束时间重复加偏移。
+                    local_start = max(0.0, float(seg.get("start") or 0.0))
+                    st = offset + local_start
+                    ed = offset + max(local_start, float(seg.get("end") or local_start + 1.5))
                 except (TypeError, ValueError):
                     st = offset
                     ed = offset + max(1.0, fallback_duration)
@@ -187,6 +210,10 @@ async def _transcribe_single_chunk(
     mime = "audio/wav" if chunk.path.suffix.lower() == ".wav" else "audio/mpeg"
     language = str(asr_cfg.get("language") or "").strip()
     prompt = str(asr_cfg.get("prompt") or "").strip()
+    timeout = httpx.Timeout(client.timeout)
+    if asr_cfg.get("builtin_whisper") and chunk.duration > 0:
+        # 内置 CPU 服务按音频等长等待，另留 30 秒处理开销。只调读取，不延长建连。
+        timeout.read = max(60, math.ceil(chunk.duration) + 30)
 
     last_err: TranscriptAsrError | None = None
     for fmt in preferred_formats:
@@ -196,19 +223,18 @@ async def _transcribe_single_chunk(
         if prompt:
             form_data["prompt"] = prompt[:400]
 
+        started = time.monotonic()
         try:
             resp = await client.post(
-                url,
-                headers=headers,
-                data=form_data,
+                url, headers=headers, data=form_data, timeout=timeout,
                 files={"file": (chunk.path.name, audio_bytes, mime)},
             )
-        except httpx.TimeoutException as exc:
-            raise TranscriptAsrError(_format_timeout_hint(str(asr_cfg.get("proxy_mode") or "direct"), url, "语音转写接口")) from exc
         except httpx.HTTPError as exc:
-            if str(asr_cfg.get("proxy_mode") or "direct") == "direct" and (detect_system_proxy_url() or is_fake_ip_target(url)):
-                raise TranscriptAsrError(_format_timeout_hint("direct", url, "语音转写接口")) from exc
-            raise TranscriptAsrError(f"无法连接语音转写服务：{exc.__class__.__name__}") from exc
+            _LOG.warning("语音转写异常 %s，音频 %.1f 秒，请求耗时 %.1f 秒，读取上限 %s 秒",
+                         type(exc).__name__, chunk.duration, time.monotonic() - started, timeout.read)
+            raise _asr_request_error(exc, timeout) from exc
+        _LOG.info("语音转写 HTTP %d，音频 %.1f 秒，请求耗时 %.1f 秒，读取上限 %s 秒",
+                  resp.status_code, chunk.duration, time.monotonic() - started, timeout.read)
 
         if resp.status_code == 200:
             text, segs, lang = _parse_asr_payload(
@@ -277,14 +303,11 @@ async def transcribe_audio_chunks(
                 if cancel_event and cancel_event.is_set():
                     raise TranscriptAsrError("任务已取消")
                 fmts = list(negotiated_fmt)
-                txt, segs, lang, used_fmt = await _transcribe_single_chunk(
-                    client,
-                    url,
-                    ch,
-                    asr_cfg,
-                    preferred_formats=fmts,
-                    cancel_event=cancel_event,
-                )
+                try:
+                    txt, segs, lang, used_fmt = await _transcribe_single_chunk(
+                        client, url, ch, asr_cfg, preferred_formats=fmts, cancel_event=cancel_event)
+                except TranscriptAsrError as exc:
+                    raise TranscriptAsrError(f"第 {idx + 1}/{total} 段（{ch.duration:.1f} 秒）{exc}") from exc
                 if used_fmt != negotiated_fmt[0] and used_fmt in negotiated_fmt:
                     negotiated_fmt[:] = negotiated_fmt[negotiated_fmt.index(used_fmt) :]
                 results.append((idx, txt, segs, lang))
@@ -295,7 +318,11 @@ async def transcribe_audio_chunks(
                     except Exception:
                         pass
 
-        await asyncio.gather(*(_worker(i, c) for i, c in enumerate(chunks)))
+        if concurrency == 1:
+            for i, chunk in enumerate(chunks):
+                await _worker(i, chunk)
+        else:
+            await asyncio.gather(*(_worker(i, c) for i, c in enumerate(chunks)))
 
     results.sort(key=lambda item: item[0])
     merged_segments: list[dict[str, Any]] = []
@@ -644,12 +671,8 @@ async def test_asr_connection(asr_cfg: dict[str, Any]) -> dict[str, Any]:
                     data={"model": model, "response_format": fmt},
                     files={"file": ("probe.wav", wav_bytes, "audio/wav")},
                 )
-            except httpx.TimeoutException as exc:
-                raise TranscriptAsrError(_format_timeout_hint(p_mode, url, "语音转写接口")) from exc
             except httpx.HTTPError as exc:
-                if p_mode == "direct" and (detect_system_proxy_url() or is_fake_ip_target(url)):
-                    raise TranscriptAsrError(_format_timeout_hint(p_mode, url, "语音转写接口")) from exc
-                raise TranscriptAsrError(f"无法连接语音转写服务：{exc.__class__.__name__}") from exc
+                raise _asr_request_error(exc, client.timeout) from exc
 
             if resp.status_code == 200:
                 elapsed_ms = int((time.monotonic() - t0) * 1000)
