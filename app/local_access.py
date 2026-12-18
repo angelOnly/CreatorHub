@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ipaddress import ip_address
+import os
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -27,9 +28,9 @@ def local_request(request: Request) -> bool:
                 and loopback(request.url.hostname or ""))
 
 
-def _same_origin(request: Request, value: str) -> bool:
+def _same_origin(target_url: str, value: str) -> bool:
     try:
-        origin, target = urlsplit(value), urlsplit(str(request.url))
+        origin, target = urlsplit(value), urlsplit(target_url)
         def identity(url):
             return (url.scheme, (url.hostname or "").lower(),
                     url.port or (443 if url.scheme == "https" else 80))
@@ -45,6 +46,8 @@ class LocalAccessMiddleware:
     """先检查访问来源，再进入用户认证和业务路由。"""
     def __init__(self, app):
         self.app = app
+        self.public_url = os.environ.get("CREATORHUB_PUBLIC_URL", "").rstrip("/")
+        self.trusted_proxy = os.environ.get("CREATORHUB_TRUSTED_PROXY", "")
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -56,13 +59,27 @@ class LocalAccessMiddleware:
         error = None
         try:
             valid_local = local_request(request) and len(request.headers.getlist("host")) == 1
+            # 仅接受指定代理转发给指定域名的请求，不信任客户端传来的转发地址。
+            public = urlsplit(self.public_url)
+            valid_proxy = bool(
+                self.trusted_proxy and request.client
+                and request.client.host == self.trusted_proxy
+                and public.scheme == "https" and public.netloc
+                and not public.username and not public.password
+                and not public.path and not public.query and not public.fragment
+                and len(request.headers.getlist("host")) == 1
+                # Nginx 的 $host 默认不携带外部端口，Origin 仍包含端口。
+                and request.url.hostname == public.hostname
+                and request.url.port in (None, public.port)
+            )
             request.url.port
         except ValueError:
-            valid_local = False
-        if not valid_local:
-            error = "当前工作台仅供本机使用，请通过 127.0.0.1 或 localhost 访问"
+            valid_local = valid_proxy = False
+        if not (valid_local or valid_proxy):
+            error = "请通过本机地址或已配置的工作台域名访问"
         elif api and (request.headers.get("sec-fetch-site", "") in {"cross-site", "same-site"}
-                      or ("origin" in request.headers and not _same_origin(request, request.headers["origin"]))):
+                      or ("origin" in request.headers and not _same_origin(
+                          self.public_url if valid_proxy else str(request.url), request.headers["origin"]))):
             error = "请从 CreatorHub 同源页面发起请求"
         if error:
             await JSONResponse({"detail": error}, status_code=403,

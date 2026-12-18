@@ -8,10 +8,13 @@ services:
     pull_policy: build
     # 使用 init 接收虚拟显示启动信号，并回收浏览器子进程。
     init: true
-    # 现有工作台要求请求来自回环地址，Linux NAS 使用宿主网络。
+    # 服务接收 NAS 上的 Nginx 转发，应用同时校验代理地址和域名。
     network_mode: host
+    command: ["xvfb-run", "-a", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "18766", "--no-proxy-headers"]
     environment:
       CREATORHUB_WHISPER_URL: http://127.0.0.1:18080/v1
+      CREATORHUB_PUBLIC_URL: https://creator-hub.xiaolicloud.cn:18443
+      CREATORHUB_TRUSTED_PROXY: 172.22.0.2
       NO_PROXY: localhost,127.0.0.1
       no_proxy: localhost,127.0.0.1
     volumes:
