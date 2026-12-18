@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 import math
+import os
 from pathlib import Path
 import re
 
@@ -85,6 +86,14 @@ class TargetUpdate(BaseModel):
     alias: str | None = None
     group_name: str | None = None
     tags: list[str] | None = None
+
+
+def _download_directory(value: str) -> str:
+    directory = value.strip()
+    member_root = os.environ.get("CREATORHUB_MEMBER_ROOT")
+    if directory and member_root and not Path(directory).expanduser().resolve().is_relative_to(Path(member_root)):
+        raise HTTPException(400, "请选择当前用户工作区内的下载目录")
+    return directory
 
 
 def _validate_monitor_strategy(*, max_scrolls: int | None,
@@ -303,7 +312,7 @@ async def resolve_monitor(body: TargetIn):
         if not sec_uid:
             raise HTTPException(400, "无法解析 sec_uid,请粘贴完整分享文案、主页链接 / v.douyin.com 短链 / sec_uid")
 
-    dl = body.download_dir.strip()
+    dl = _download_directory(body.download_dir)
     if not 1 <= body.interval_seconds <= 86400:
         raise HTTPException(400, "监控间隔须为 1~86400 秒")
     if body.media_filter not in ("all", "video", "images"):
@@ -449,7 +458,7 @@ async def save_monitor_update(tid: int, body: TargetUpdate, *, enable_after_bind
         if (t.target_kind or "creator") != "creator":
             raise HTTPException(400, "历史关键词监控已下线，仅支持查看或删除；按关键词搜索请使用「关键词采集」")
         if body.download_dir is not None:
-            dl = body.download_dir.strip()
+            dl = _download_directory(body.download_dir)
             if dl:
                 try:
                     Path(dl).expanduser().mkdir(parents=True, exist_ok=True)
@@ -741,12 +750,12 @@ async def batch_del_monitors(body: TargetBatchDeleteIn):
 
 
 @router.get("/api/monitors/{tid}/contents")
-async def target_contents(tid: int):
+async def target_contents(tid: int, request: Request):
     with get_session() as s:
         rows = s.exec(select(ContentRecord)
                       .where(ContentRecord.target_id == tid)
                       .order_by(ContentRecord.create_time.desc())).all()
-        return contents_service._content_records(s, rows)
+        return contents_service._content_records(s, rows, str(request.base_url).rstrip("/"))
 
 
 def _target_dict(t: MonitorTarget) -> dict:

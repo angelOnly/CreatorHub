@@ -343,3 +343,7 @@ dialog{border-radius:20px}dialog h2{font-size:18px}dialog .extract{background:#f
   .studio-header #nav button{gap:4px;padding:6px 7px}
   .studio-editor-footer .status{display:none}
 }
+.studio-signin {width:min(420px,calc(100% - 32px));margin:12vh auto;padding:32px;background:var(--surface,#fff);border:1px solid #dce4db;border-radius:18px}
+.studio-signin h1 {margin:16px 0}
+.studio-credentials {gap:16px}
+.studio-credentials label {display:grid;gap:6px}

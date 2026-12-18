@@ -92,25 +92,27 @@ async def lifespan(app: FastAPI):
         app_runtime.channels_bridge.configure_data_dir(Path(app_runtime.cfg.db_path).resolve().parent)
         channels_proxy_dir = Path(app_runtime.cfg.db_path).resolve().parent
         app_runtime.channels_proxy.configure_data_dir(channels_proxy_dir)
-        try:
-            proxy_recovery = recover_stale_system_proxy(channels_proxy_dir)
-            if proxy_recovery.get("recovered"):
-                startup_notes.append("恢复残留系统代理")
-        except Exception as e:
-            log.warning("清理残留系统代理失败(不影响启动): %r", e)
+        # 系统代理属于宿主机，仅主工作区负责恢复和关闭。
+        if not getattr(app.state, "member", False):
+            try:
+                proxy_recovery = recover_stale_system_proxy(channels_proxy_dir)
+                if proxy_recovery.get("recovered"):
+                    startup_notes.append("恢复残留系统代理")
+            except Exception as e:
+                log.warning("清理残留系统代理失败(不影响启动): %r", e)
 
-        if load_persisted_channels_settings(app_runtime.cfg):
-            loaded_overrides.append("channels")
+            if load_persisted_channels_settings(app_runtime.cfg):
+                loaded_overrides.append("channels")
 
-        try:
-            auto_proxy = await metadata_service.auto_start_persisted_channels_proxy(
-                app_runtime.cfg, app_runtime.channels_proxy
-            )
-            if auto_proxy.get("started"):
-                bound = auto_proxy.get("proxy", {}).get("proxy_port") or app_runtime.cfg.engine.channels_proxy_port
-                startup_notes.append(f"视频号本地代理=127.0.0.1:{bound}")
-        except Exception as e:
-            log.warning("自动恢复视频号微信代理跳过(不影响启动): %r", e)
+            try:
+                auto_proxy = await metadata_service.auto_start_persisted_channels_proxy(
+                    app_runtime.cfg, app_runtime.channels_proxy
+                )
+                if auto_proxy.get("started"):
+                    bound = auto_proxy.get("proxy", {}).get("proxy_port") or app_runtime.cfg.engine.channels_proxy_port
+                    startup_notes.append(f"视频号本地代理=127.0.0.1:{bound}")
+            except Exception as e:
+                log.warning("自动恢复视频号微信代理跳过(不影响启动): %r", e)
 
         try:
             repaired = watch_records_service._backfill_danmaku_records()
@@ -257,7 +259,8 @@ async def lifespan(app: FastAPI):
         if app_runtime.browser:
             await app_runtime.browser.stop()
         await app_runtime.channels_bridge.stop()
-        await app_runtime.channels_proxy.stop()
+        if not getattr(app.state, "member", False):
+            await app_runtime.channels_proxy.stop()
         progress_hub.shutdown()
         log.info("服务已安全退出")
         shutdown_logging()

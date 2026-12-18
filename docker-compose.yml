@@ -1,0 +1,57 @@
+name: creatorhub
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    pull_policy: build
+    # 使用 init 接收虚拟显示启动信号，并回收浏览器子进程。
+    init: true
+    # 现有工作台要求请求来自回环地址，Linux NAS 使用宿主网络。
+    network_mode: host
+    environment:
+      CREATORHUB_WHISPER_URL: http://127.0.0.1:18080/v1
+      NO_PROXY: localhost,127.0.0.1
+      no_proxy: localhost,127.0.0.1
+    volumes:
+      - /home/jzb/docker/creator-hub/data:/app/data
+    depends_on:
+      - whisper
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:18766/health', timeout=5).close()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+  whisper:
+    build:
+      context: .
+      dockerfile: deploy/nas/whisper.Dockerfile
+    pull_policy: build
+    ports:
+      - "127.0.0.1:18080:8080"
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --model
+      - /models/ggml-tiny-q5_1.bin
+      - --no-gpu
+      - --threads
+      - "2"
+      - --language
+      - zh
+      - --inference-path
+      - /v1/audio/transcriptions
+      - --convert
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "3", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped

@@ -1,4 +1,4 @@
-"""Lightweight boundaries for a single-user, local-only workbench. No login."""
+"""工作台的回环访问和浏览器同源限制。"""
 from __future__ import annotations
 
 from ipaddress import ip_address
@@ -42,7 +42,7 @@ def _same_origin(request: Request, value: str) -> bool:
 
 
 class LocalAccessMiddleware:
-    """Protect local data/actions, without users, passwords, sessions or roles."""
+    """先检查访问来源，再进入用户认证和业务路由。"""
     def __init__(self, app):
         self.app = app
 

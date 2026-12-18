@@ -127,7 +127,7 @@ async def youtube_media_thumb_proxy(url: str):
 
 
 @router.get("/api/contents")
-async def all_contents(limit: int = 100, platform: str | None = None,
+async def all_contents(request: Request, limit: int = 100, platform: str | None = None,
                        target_id: int | None = None, group_name: str = "",
                        tag: str = "", q: str = "", media_type: str = "",
                        download_status: str = "", min_like_count: int = 0,
@@ -203,7 +203,7 @@ async def all_contents(limit: int = 100, platform: str | None = None,
         ordering = contents_service._content_ordering(sort)
         if not paginate:
             rows = s.exec(stmt.order_by(*ordering).limit(limit)).all()
-            return contents_service._content_records(s, rows)
+            return contents_service._content_records(s, rows, str(request.base_url).rstrip("/"))
 
         total = int(s.exec(select(func.count()).select_from(stmt.subquery())).one())
         pages = max(1, (total + page_size - 1) // page_size)
@@ -211,7 +211,7 @@ async def all_contents(limit: int = 100, platform: str | None = None,
                       .offset((page - 1) * page_size)
                       .limit(page_size)).all()
         return {
-            "items": contents_service._content_records(s, rows),
+            "items": contents_service._content_records(s, rows, str(request.base_url).rstrip("/")),
             "source": selected_source,
             "total": total, "page": page, "page_size": page_size,
             "pages": pages, "has_prev": page > 1, "has_next": page < pages,

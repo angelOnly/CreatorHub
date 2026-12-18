@@ -18,7 +18,7 @@ from app.api import contents, monitors, pages, studio_data, studio_drafts
 from app.browser.fetcher import exact_douyin_user
 from app.db import get_session, init_db
 from app.engine.monitor import MonitorEngine
-from app.models import AccountWork, BenchmarkMetricSnapshot, ContentRecord, DouyinAccount, MonitorTarget, PublishTask
+from app.models import AccountWork, BenchmarkMetricSnapshot, ContentRecord, ContentTranscript, DouyinAccount, MonitorTarget, PublishTask
 from app.platforms.douyin.extract import Aweme, MediaItem, PUBLIC_WORKS_METRIC_SOURCE
 from app.progress_hub import ProgressHub
 from app.services.share_native import DouyinDownloadSource
@@ -26,6 +26,34 @@ from app.services.research_data import selection_inputs
 
 
 class StudioWorkbenchTests(IsolatedAsyncioTestCase):
+    async def test_content_lookup_returns_download_url_and_transcript(self):
+        video = Path(self.directory.name) / "test.mp4"
+        video.write_bytes(b"test video")
+        with get_session() as session:
+            target = MonitorTarget(platform="douyin", sec_uid="test")
+            session.add(target)
+            session.flush()
+            record = ContentRecord(target_id=target.id, aweme_id="7719441401070488866",
+                                   local_path=str(video), download_status="done")
+            session.add(record)
+            session.flush()
+            content_id = record.id
+            session.add(ContentTranscript(source_kind="monitor", source_id=content_id,
+                                          extract_source="asr_api", raw_transcript="测试逐字稿", status="done"))
+            session.add(ContentRecord(target_id=target.id, aweme_id="missing-transcript"))
+            session.commit()
+        url = "/api/contents?platform=douyin&q=7719441401070488866"
+        row = (await self.client.get(url)).json()[0]
+        self.assertEqual(row["video_url"], f"http://127.0.0.1:18766/api/contents/{content_id}/local-media")
+        self.assertEqual(row["transcript"], "测试逐字稿")
+        self.assertNotIn("local_path", row)
+        self.assertEqual((await self.client.get(row["video_url"])).content, b"test video")
+        video.unlink()
+        row = (await self.client.get(url)).json()[0]
+        self.assertIsNone(row["video_url"])
+        self.assertEqual(row["transcript"], "测试逐字稿")
+        self.assertIsNone((await self.client.get("/api/contents?q=missing-transcript")).json()[0]["transcript"])
+
     def test_exact_douyin_user_does_not_guess_similar_accounts(self):
         payload = {"data":[
             {"user_info":{"unique_id":"3323378641","sec_uid":"MS4w-similar"}},

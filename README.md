@@ -37,6 +37,27 @@
 
 ## 快速开始
 
+### Linux NAS 容器部署
+
+仓库根目录的 `docker-compose.yml` 会构建并启动 CreatorHub 和 Whisper tiny。模型文件已包含在仓库中，首次构建需要下载系统依赖、浏览器和 Whisper 源码。
+
+在 NAS 的仓库目录执行：
+
+```bash
+mkdir -p /home/jzb/docker/creator-hub/data
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+```
+
+数据目录默认是 `/home/jzb/docker/creator-hub/data`，可在 Compose 中改成 NAS 上的固定路径。工作台当前仅接受本机回环访问，在其他电脑上使用 SSH 本地端口转发后访问 `http://127.0.0.1:28766`：
+
+```bash
+ssh -L 28766:127.0.0.1:18766 NAS用户名@NAS地址
+```
+
+服务使用 Linux 宿主网络。抖音等平台的登录窗口在容器的虚拟显示中打开，远程扫码和平台验证尚未完成适配；视频号的本机微信通道也需要单独验证。目标 NAS 上的模型通道需要在设置中配置，容器不会自动带入本机数据库和模型密钥。更多信息见 [项目架构与验收](docs/architecture.md)。
+
 ### Windows 安装版（推荐）
 
 1. 在 [Releases](https://github.com/3441293738/creatorhub/releases/latest) 的 Assets 中下载 `CreatorHub-Setup-版本-windows-x64.exe`。

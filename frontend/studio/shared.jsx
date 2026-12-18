@@ -38,6 +38,7 @@ export async function api(path, { method = "GET", body, headers = {}, signal } =
     headers: body !== undefined && !form ? {"Content-Type": "application/json", ...headers} : headers,
     body: body === undefined || form ? body : JSON.stringify(body),
   });
+  if (result.headers.get("X-CreatorHub-Login") === "required") location.reload();
   let data;
   try { data = await result.json(); }
   catch { throw new Error("服务响应异常（" + result.status + "）"); }

@@ -46,7 +46,11 @@ def validate_base(value: str) -> str:
 
 async def local_request(base: str, method: str, path: str, arguments=None):
     try:
+        token = os.environ.get("CREATORHUB_MCP_TOKEN", "").strip()
+        if not token:
+            raise ValueError("请在工作台接入说明生成只读查询令牌，设置 CREATORHUB_MCP_TOKEN")
         async with httpx.AsyncClient(base_url=validate_base(base), timeout=20,
+                                     headers={"Authorization": "Bearer " + token},
                                      follow_redirects=False, trust_env=False) as client:
             response = await client.request(method, path, json=arguments)
         if response.status_code != 200:

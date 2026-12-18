@@ -1,18 +1,133 @@
-"""CreatorHub ASGI 服务入口：负责中间件、生命周期、静态资源与子路由装配。"""
+"""正式工作台入口。会话决定业务工作区，投稿令牌只能查询账号和提交、核对来稿。"""
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
+import logging
 import mimetypes
+from typing import Literal
+from pathlib import Path
+import re
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
-from . import runtime
-from .api import register_routes
+from .agent.mcp_server import ALLOWED_TOOLS
+from .config import load_config
 from .local_access import LocalAccessMiddleware
-from .logging_setup import RequestLoggingMiddleware
-from .services.lifecycle import lifespan
+from .studio_identity import COOKIE, SESSION_SECONDS, Identities
+from .studio_workers import Workspaces
+from .api.pages import router as pages
 
-WEB_DIR = runtime.WEB_DIR
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+
+class Credentials(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=1, max_length=256)
+
+
+def create_app():
+    @asynccontextmanager
+    async def lifespan(app):
+        legacy_db = Path(load_config().db_path).resolve()
+        directory = legacy_db.parent
+        store = app.state.users = Identities(directory)
+        workers = app.state.workspaces = Workspaces(directory)
+        async def restore(uid):
+            try:
+                await workers.worker(uid)
+            except (EOFError, OSError, RuntimeError):
+                logging.getLogger(__name__).exception("恢复工作区失败，访问时将重试")
+        # 即使用户没有打开网页，已有账号的预约发布与监控仍要恢复。
+        registered = store.users()
+        if not registered and legacy_db.is_file():
+            registered = [1]  # 首次设置期间，已排期的原工作区任务仍按原计划运行。
+        restores = [asyncio.create_task(restore(uid)) for uid in registered]
+        try:
+            yield
+        finally:
+            await asyncio.gather(*restores)
+            await workers.close()
+
+    app = FastAPI(title="CreatorHub", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(LocalAccessMiddleware)
+    app.include_router(pages)
+    app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+    def user(request):
+        identity = app.state.users.identify(request.cookies.get(COOKIE))
+        if identity is None:
+            raise HTTPException(401, "请先登录 CreatorHub")
+        return identity
+
+    @app.get("/api/auth/me")
+    def me(request: Request):
+        identity = app.state.users.identify(request.cookies.get(COOKIE))
+        return {"user": identity, "setup": not app.state.users.users()}
+
+    def login_response(body):
+        raw = app.state.users.login(body.name, body.password)
+        response = JSONResponse({"ok": True})
+        response.set_cookie(COOKIE, raw, httponly=True, samesite="strict", max_age=SESSION_SECONDS)
+        return response
+
+    @app.post("/api/auth/setup")
+    def setup(body: Credentials):
+        app.state.users.create(body.name, body.password, first=True)
+        return login_response(body)
+
+    @app.post("/api/auth/login")
+    def login(body: Credentials):
+        return login_response(body)
+
+    @app.post("/api/auth/users", status_code=201)
+    def add_user(request: Request, body: Credentials):
+        if user(request)["id"] != 1:
+            raise HTTPException(403, "仅主账号可以添加用户")
+        return {"id": app.state.users.create(body.name, body.password)}
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request):
+        app.state.users.logout(request.cookies.get(COOKIE, ""))
+        response = Response(status_code=204)
+        response.delete_cookie(COOKIE)
+        return response
+
+    @app.post("/api/auth/token")
+    def token(request: Request, purpose: Literal["inbox", "mcp"] = "inbox"):
+        return {"token": app.state.users.token(user(request)["id"], purpose)}
+
+    async def dispatch(scope, receive, send):
+        request = Request(scope)
+        auth = request.headers.get("authorization")
+        bearer = auth is not None
+        secret = auth[7:] if auth and auth.lower().startswith("bearer ") else ""
+        if not bearer:
+            secret = request.cookies.get(COOKIE)
+        mcp = bearer and secret.startswith("mcp_")
+        identity = await run_in_threadpool(app.state.users.identify, secret, bearer=bearer, mcp=mcp)
+        method, path = request.method, scope["path"]
+        if not identity:
+            response = JSONResponse({"detail": "请登录工作台或配置有效投稿令牌"}, 401,
+                                    headers={"X-CreatorHub-Login": "required"})
+        elif mcp and not ((method, path) == ("GET", "/api/agent/tools") or
+                          method == "POST" and path in {"/api/agent/tools/" + name for name in ALLOWED_TOOLS}):
+            response = JSONResponse({"detail": "只读令牌只能调用已开放的 MCP 查询"}, 403)
+        elif bearer and not mcp and not ((method, path) in {("POST", "/api/inbox"), ("GET", "/api/accounts")} or
+                             method == "GET" and re.fullmatch(r"/api/drafts/[0-9a-f]{32}", path)):
+            response = JSONResponse({"detail": "投稿令牌不能执行此操作"}, 403)
+        else:
+            await app.state.workspaces.dispatch(identity["id"], scope, receive, send)
+            return
+        await response(scope, receive, send)
+
+    app.mount("/api", dispatch)
+    return app
+
 
 # Windows 注册表常被第三方编辑器改写为非标准 Content Type（如 .css -> application/x-css、
 # .js -> text/plain），配合 nosniff 会被浏览器拒载；启动时显式锁定标准 Web/媒体 MIME 映射。
@@ -49,15 +164,5 @@ def _ensure_standard_mime_types() -> None:
         mimetypes.add_type(media_type, ext, strict=True)
 
 
-def create_app() -> FastAPI:
-    """装配本地 FastAPI 应用实例（导入阶段不启动浏览器或后台协程）。"""
-    _ensure_standard_mime_types()
-    application = FastAPI(title="CreatorHub", lifespan=lifespan)
-    application.add_middleware(LocalAccessMiddleware)
-    application.add_middleware(RequestLoggingMiddleware, cfg_getter=lambda: runtime.cfg)
-    register_routes(application)
-    application.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
-    return application
-
-
+_ensure_standard_mime_types()
 app = create_app()

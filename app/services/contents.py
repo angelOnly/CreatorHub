@@ -17,7 +17,7 @@ from app.models import ContentRecord, MonitorTarget
 from app.platforms.tiktok import tiktok_display_text
 from app.services import metadata as metadata_service
 from app.services import thumb_cache
-from app.services.research_data import work_link
+from app.services.research_data import latest_transcripts, work_link
 from app.transcript.media_prep import VIDEO_EXTENSIONS
 from app.windowing import EXPLORER_WINDOW_CLASSES, bring_window_to_front, capture_window_snapshot
 
@@ -127,15 +127,19 @@ def _content_source(target_id: int, platform: str, target: MonitorTarget | None 
             "group_name": target.group_name, "tags": metadata_service._load_meta_tags(target.tags)}
 
 
-def _content_records(session, rows) -> list[dict]:
+def _content_records(session, rows, base_url: str) -> list[dict]:
     ids = {row.target_id for row in rows}
     targets = {t.id: t for t in session.exec(select(MonitorTarget).where(
         MonitorTarget.id.in_(ids))).all()} if ids else {}
-    return [_content_dict(row, _content_source(row.target_id, row.platform, targets.get(row.target_id)))
+    # 与选题备稿使用相同的逐字稿筛选规则，批量查询避免逐条访问数据库。
+    transcripts = latest_transcripts(session, "monitor", [row.id for row in rows if row.id],
+                                     datetime.utcnow(), raw_only=True)
+    return [_content_dict(row, _content_source(row.target_id, row.platform, targets.get(row.target_id)),
+                          base_url, transcripts.get(row.id))
             for row in rows]
 
 
-def _content_dict(r: ContentRecord, source: dict | None = None) -> dict:
+def _content_dict(r: ContentRecord, source: dict, base_url: str, transcript) -> dict:
     captured = r.created_at
     if captured:
         captured = (captured.astimezone(timezone.utc) if captured.tzinfo
@@ -146,6 +150,7 @@ def _content_dict(r: ContentRecord, source: dict | None = None) -> dict:
         if (has_cover and r.id)
         else thumb_cache.local_thumb_api_url(r.cover_url, platform=r.platform)
     )
+    video_url = local_video_url(r)
     return {
         "id": r.id, "platform": r.platform, "target_id": r.target_id,
         "aweme_id": r.aweme_id, "title": r.title, "desc": r.desc, "media_type": r.media_type,
@@ -155,7 +160,10 @@ def _content_dict(r: ContentRecord, source: dict | None = None) -> dict:
         "remote_cover_url": r.cover_url or "",
         "like_count": r.like_count, "comment_count": r.comment_count,
         "duration": r.duration, "retry_count": r.retry_count,
-        "download_status": r.download_status, "local_path": r.local_path, "error": r.error,
+        "download_status": r.download_status, "has_local_media": bool(r.local_path),
+        "local_filename": Path(r.local_path).name if r.local_path else "",
+        "video_url": base_url.rstrip("/") + video_url if video_url else None,
+        "transcript": transcript.raw_transcript if transcript else None, "error": r.error,
         "captured_at": captured.isoformat() if captured else None,
         "source": source or _content_source(r.target_id, r.platform),
     }

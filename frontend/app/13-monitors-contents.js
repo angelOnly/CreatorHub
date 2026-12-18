@@ -574,13 +574,12 @@ function contentPathMeta(r) {
   return { name: name || leaf, ext, dir: dirs.slice(-2).join("\\") };
 }
 function contentPathCell(r) {
-  const p = contentPathMeta(r);
+  const p = contentPathMeta({local_path: r.local_filename, aweme_id: r.aweme_id});
   if (!p) return "";
-  const rawPath = String(r.local_path || "").trim();
-  return `<div class="local-path" title="${esc(rawPath)}">
+  const filename = String(r.local_filename || "").trim();
+  return `<div class="local-path" title="${esc(filename)}">
     <div class="local-path-info">
-      <div class="local-path-file"><span class="local-path-name" title="${esc(rawPath)}">${esc(p.name)}</span>${p.ext ? `<span class="local-path-ext">${esc(p.ext)}</span>` : ""}</div>
-      <div class="local-path-dir" title="${esc(p.dir || "当前目录")}">${esc(p.dir || "当前目录")}</div>
+      <div class="local-path-file"><span class="local-path-name" title="${esc(filename)}">${esc(p.name)}</span>${p.ext ? `<span class="local-path-ext">${esc(p.ext)}</span>` : ""}</div>
     </div>
   </div>`;
 }
@@ -706,7 +705,7 @@ function noteCard(r) {
   const cover = r.cover_url
     ? `<img class="ncard-cover" src="${esc(safeMediaUrl(r.cover_url))}" alt="${esc((r.desc || "作品").slice(0, 20))}" referrerpolicy="no-referrer" loading="lazy" onclick="openPreview(${r.id})">`
     : `<div class="ncard-cover ph" onclick="openPreview(${r.id})">${ic(r.media_type === "images" ? "i-image" : "i-film")}</div>`;
-  const hasLocal = Boolean(String(r.local_path || "").trim());
+  const hasLocal = Boolean(r.has_local_media);
   const canPickRepost = ["douyin", "bilibili", "instagram", "twitter", "facebook", "youtube"].includes(PLATFORM) && r.download_status === "done";
   return `<div class="ncard">
     ${cover}
@@ -885,7 +884,7 @@ async function refreshContents(resetPage = false) {
     const durText = r.duration ? (typeof fmtDur === "function" ? fmtDur(r.duration) : String(r.duration)) : "";
     const durBadge = durText ? `<span class="thumb-dur">${esc(durText)}</span>` : "";
     const specSub = [r.quality, durText].filter(Boolean).join(" · ");
-    const hasLocal = Boolean(String(r.local_path || "").trim());
+    const hasLocal = Boolean(r.has_local_media);
     return `<tr>
       <td class="content-check-cell"><label class="content-selection" title="选择这条作品"><input type="checkbox" data-id="${r.id}" aria-label="选择这条作品" onchange="contentToggleOne(${r.id}, this.checked)" ${selContent.has(r.id) ? "checked" : ""}></label></td>
       <td class="content-cover-cell"><span class="content-cover-box" onclick="openPreview(${r.id})" title="点击站内预览">${r.cover_url ? `<img class="thumb" src="${esc(safeMediaUrl(r.cover_url))}" alt="封面" loading="lazy" referrerpolicy="no-referrer">` : `<span class="content-cover-empty">${ic(r.media_type === "images" ? "i-image" : "i-film")}</span>`}${durBadge}</span></td>

@@ -7,6 +7,8 @@ import { Accounts, Login, Records, Sources, Works } from "./library";
 import { StudioSettings } from "./settings";
 import {api, useResource, I, Action, Alert, Modal, Tabs} from "./shared";
 
+import {Credentials, LoginGate, PostingToken, logout} from "./auth";
+
 const sections = {
   benchmark: [["sources","账号管理"],["bench-works","对标作品"],["research","生成选题"],["topics","选题库"]],
   account: [["accounts","账号管理"],["own-works","我的作品"],["position","账号定位"]],
@@ -44,17 +46,20 @@ function Profile() {
 function ServiceHelp({close}) {
   return <Modal close={close} title="稿件接入" wide>
     <div className="col">
+      <PostingToken/>
+      <details><summary>只读 MCP 查询</summary><PostingToken purpose="mcp"/></details>
       <p>本地程序调用 <code>POST /api/inbox</code> 上传待发布稿件。接口返回的 <code>preview_url</code> 可打开草稿预览。</p>
       <p>表单字段 <code>manifest</code> 填 UTF-8 JSON。附件用多个同名 <code>files</code> 字段，文件名要对应清单。</p>
       <pre className="extract">{JSON.stringify({request_id:"video-001",content:{type:"video",title:"测试视频",
         body:"发布文案",topics:["实测"],media:[{filename:"video.mp4"}]}},null,2)}</pre>
-      <pre className="extract">{'curl.exe -F "manifest=<manifest.json" -F "files=@video.mp4" ' + location.origin + "/api/inbox"}</pre>
+      <pre className="extract">{'curl.exe -H "Authorization: Bearer $env:CREATORHUB_INBOX_TOKEN" -F "manifest=<manifest.json" -F "files=@video.mp4" ' + location.origin + "/api/inbox"}</pre>
       <p>文章使用 <code>content.type=article</code>，在 <code>blocks</code> 中按发布顺序填写文字块和图片块。使用同一编号重传时保留原稿件回执。</p>
     </div>
   </Modal>;
 }
 
-function Studio() {
+function Studio({user}) {
+  const [addingUser,setAddingUser] = useState(false);
   const [here,setHere] = useState(getLocation);
   const [accountRev,setAccountRev] = useState(0);
   const [sourceRev,setSourceRev] = useState(0);
@@ -138,12 +143,15 @@ function Studio() {
       <div className="flex rightHead">
         <Action className="history" icon="clock" onClick={()=>go("records")}><span>发布记录</span></Action>
         <Action className="history" onClick={()=>setSettings("research")}>设置</Action>
-        <details className="studio-menu"><summary id="identity" aria-label="本机工作台菜单">本机 <I name="user"/></summary>
+        <details className="studio-menu"><summary id="identity" aria-label={user.name + "的工作台菜单"}>{user.name} <I name="user"/></summary>
           <div className="studio-menu-content">
-            <Action onClick={()=>setHelp(true)}>接入说明</Action></div>
+            <Action onClick={()=>setHelp(true)}>接入说明</Action>
+            {user.id === 1 && <Action onClick={()=>setAddingUser(true)}>添加用户</Action>}
+            <Action onClick={()=>logout().catch(err=>setFailure(err.message))}>退出登录</Action></div>
         </details>
       </div>
     </header>
+    {notice === "用户已创建" && <p className="studio-notice" role="status">{notice}</p>}
     {here.draft ? (detail.data ? <DraftEditor key={here.draft} initial={detail.data} accounts={accountRows}
       accountsLoaded={!!accounts.data} riskByAccount={riskByAccount}
       goBack={()=>go("drafts")} login={()=>setLogin("douyin")} queued={receipt=>{
@@ -175,10 +183,12 @@ function Studio() {
           {notice && <p role="status" className="studio-notice">{notice}</p>}<Records accounts={accountRows}/></>}
       </main>}
     {login && <Login platform={login} close={()=>setLogin(null)} saved={loginSaved}/>}
+    {addingUser && <Modal title="添加工作台用户" close={()=>setAddingUser(false)}>
+      <Credentials kind="users" done={()=>{setAddingUser(false);setNotice("用户已创建");}}/></Modal>}
     {help && <ServiceHelp close={()=>setHelp(false)}/>}
     {settings === "research" && <StudioSettings close={()=>setSettings(null)} manageChannels={()=>setSettings("channels")}/>}
     {settings === "channels" && <AgentAssistant page={{platform:"",tab:"studio"}} settingsOnly onClose={()=>setSettings("research")}/>}
   </>;
 }
 
-createRoot(document.getElementById("studio-root")).render(<Studio/>);
+createRoot(document.getElementById("studio-root")).render(<LoginGate Studio={Studio}/>);

@@ -1,8 +1,10 @@
 """把指定的本地视频上传到 CreatorHub 草稿箱。"""
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -12,8 +14,11 @@ import httpx
 LOCAL_SERVICE = "http://127.0.0.1:18766"
 
 
-def send_video(video, *, base=LOCAL_SERVICE, title=None, caption="", topics=(), targets=(), request_id=None):
+def send_video(video, *, base=LOCAL_SERVICE, title=None, caption="", topics=(), targets=(), request_id=None, cover=None):
     """上传一个视频并返回草稿回执。targets 接收 (平台键, 账号 ID)。"""
+    token = os.environ.get("CREATORHUB_INBOX_TOKEN", "").strip()
+    if not token:
+        raise ValueError("请在工作台接入说明生成个人投稿令牌，并设置 CREATORHUB_INBOX_TOKEN")
     path = Path(video)
     payload = {
         "content": {
@@ -25,19 +30,32 @@ def send_video(video, *, base=LOCAL_SERVICE, title=None, caption="", topics=(), 
         },
         "targets": [{"platform": platform, "account_id": account_id} for platform, account_id in targets],
     }
-    with path.open("rb") as media:
+    with ExitStack() as stack:
+        media = stack.enter_context(path.open("rb"))
+        files = [("files", (path.name, media))]
+        if cover is not None:
+            picture = Path(cover)
+            if picture.name == path.name:
+                raise ValueError("封面和视频不能同名")
+            payload["content"]["cover"] = {"filename": picture.name}
+            files.append(("files", (picture.name, stack.enter_context(picture.open("rb")))))
         if request_id is None:
             # 同一份视频和清单重试时使用相同编号，服务端会返回原草稿。
             manifest = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             digest = hashlib.sha256(manifest.encode("utf-8"))
-            while chunk := media.read(1 << 20):
-                digest.update(chunk)
-            media.seek(0)
+            for _, (_, stream) in files:
+                # 多附件用长度分隔，单视频保持既有请求编号。
+                if cover is not None:
+                    digest.update(stream.seek(0, 2).to_bytes(8, "big"))
+                    stream.seek(0)
+                while chunk := stream.read(1 << 20):
+                    digest.update(chunk)
+                stream.seek(0)
             request_id = "video-" + digest.hexdigest()
         payload["request_id"] = request_id
-        with httpx.Client(base_url=base.rstrip("/"), timeout=httpx.Timeout(240, connect=10)) as client:
+        with httpx.Client(base_url=base.rstrip("/"), headers={"Authorization": "Bearer " + token}, timeout=httpx.Timeout(240, connect=10)) as client:
             response = client.post("api/inbox", data={"manifest": json.dumps(payload, ensure_ascii=False)},
-                                   files={"files": (path.name, media)})
+                                   files=files)
             response.raise_for_status()
             result = response.json()
             if result.get("status") != "received" or result.get("state") != "draft" or not result.get("id"):
@@ -47,8 +65,14 @@ def send_video(video, *, base=LOCAL_SERVICE, title=None, caption="", topics=(), 
             draft = detail.json()
             if draft.get("type") != "video" or not draft.get("video_url"):
                 raise RuntimeError("草稿已收到，但草稿详情中没有可预览的视频")
-    return {**result, "request_id": request_id, "title": draft["title"], "targets": draft["targets"],
-            "preview_url": urljoin(base, result["preview_url"]), "video_url": urljoin(base, draft["video_url"])}
+            if cover is not None and not draft.get("cover_url"):
+                raise RuntimeError("草稿已收到，但没有可预览的封面")
+    return {
+        **result, "request_id": request_id, "title": draft["title"], "targets": draft["targets"],
+        "preview_url": urljoin(base, result["preview_url"]),
+        "video_url": urljoin(base, draft["video_url"]),
+        "cover_url": urljoin(base, draft["cover_url"]) if draft.get("cover_url") else None,
+    }
 
 
 def target_arg(value):
@@ -66,6 +90,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", type=Path, help="视频文件路径")
     parser.add_argument("--base", default=LOCAL_SERVICE, help="CreatorHub 工作台地址")
+    parser.add_argument("--cover", type=Path, help="独立视频封面图片")
     parser.add_argument("--title", help="草稿标题，默认取文件名")
     parser.add_argument("--caption", default="", help="视频描述")
     parser.add_argument("--topic", action="append", default=[], help="话题，可传多次")
@@ -74,7 +99,7 @@ def main():
     args = parser.parse_args()
     try:
         receipt = send_video(args.video, base=args.base, title=args.title, caption=args.caption,
-                             topics=args.topic, targets=args.target, request_id=args.request_id)
+                             topics=args.topic, targets=args.target, request_id=args.request_id, cover=args.cover)
     except httpx.HTTPStatusError as exc:
         try:
             detail = exc.response.json().get("detail", "")
