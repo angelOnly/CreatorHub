@@ -57,6 +57,9 @@ class LoginViewTest(TestCase):
                     with client.websocket_connect(account_url + "8", headers=headers):
                         pass
                 with client.websocket_connect(account_url, headers=headers) as ws:
+                    page.screenshot.side_effect = [TimeoutError(), b"frame"]
+                    ws.send_json({"type": "frame"})
+                    self.assertIn("等待", ws.receive_text())
                     ws.send_json({"type": "frame"})
                     self.assertEqual(ws.receive_bytes(), b"frame")
                     # 账号窗口被替换后，旧连接不能接管新页面。

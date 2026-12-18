@@ -11,15 +11,16 @@ export function openLoginView(accountId = null) {
   img.style.cssText = "max-width:100%;max-height:calc(100vh - 48px);touch-action:none;user-select:none";
   img.draggable = false;
   doc.body.append(status, img);
-  let socket, url, timer;
+  let socket, url, timer, stopped = false;
   function stop() {
+    stopped = true;
     clearTimeout(timer);
     socket?.close();
     if (url) URL.revokeObjectURL(url);
   }
   win.onpagehide = stop;
-  function start(task) {
-    if (win.closed) return;
+  function start(task, retries = 0) {
+    if (stopped || win.closed) return;
     const endpoint = new URL("/api/login/browser/view", location.href);
     endpoint.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     if (accountId) endpoint.searchParams.set("account_id", accountId);
@@ -30,7 +31,14 @@ export function openLoginView(accountId = null) {
     }
     const frame = () => send("frame");
     socket.onopen = frame;
-    socket.onclose = () => {
+    socket.onclose = event => {
+      clearTimeout(timer);
+      if (stopped || win.closed) return;
+      if ([1006, 1011].includes(event.code) && retries < 2) {
+        status.textContent = "正在重新连接抖音页面…";
+        timer = setTimeout(() => start(task, retries + 1), 1000);
+        return;
+      }
       status.textContent = accountId ? "画面已结束，如需继续请重新打开抖音验证" : "画面已结束，请在工作台查看登录结果或重新打开窗口";
       img.hidden = true;
     };

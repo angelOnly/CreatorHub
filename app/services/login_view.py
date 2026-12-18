@@ -29,6 +29,7 @@ async def login_view(socket: WebSocket, task_id: str = "", account_id: int | Non
     await socket.accept()
     pressed = False
     page = None
+    capture_failures = 0
     try:
         while True:
             event = await asyncio.wait_for(socket.receive_json(), 20)
@@ -52,9 +53,20 @@ async def login_view(socket: WebSocket, task_id: str = "", account_id: int | Non
                 return
             if kind == "frame":
                 # 客户端绘制完成后再请求下一帧，慢网络不会积压画面。
-                frame = await page.screenshot(type="jpeg", quality=82, scale="css", timeout=12000)
-                if login_origin(page):
-                    await socket.send_bytes(frame)
+                try:
+                    frame = await page.screenshot(type="jpeg", quality=82, scale="css", timeout=5000)
+                except Exception:
+                    # 页面跳转或字体加载期间可能暂时无法截帧，保留同一窗口继续读取。
+                    capture_failures += 1
+                    if page.is_closed() or capture_failures >= 5:
+                        raise
+                    await socket.send_text("正在等待抖音页面显示…")
+                    continue
+                capture_failures = 0
+                if not login_origin(page):
+                    await socket.close(code=1008)
+                    return
+                await socket.send_bytes(frame)
             elif kind in {"down", "move", "up"}:
                 await page.mouse.move(float(event["x"]), float(event["y"]))
                 if kind == "down":
