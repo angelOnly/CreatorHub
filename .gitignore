@@ -1,0 +1,58 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+coverage/
+htmlcov/
+test-results/
+playwright-report/
+
+# Local verification, rollback, and temporary agent outputs
+.analysis/
+artifacts/
+*.tmp
+
+# Virtualenv
+.venv/
+.venv-mcp/
+venv/
+env/
+
+# Node (xhs publish signing deps)
+node_modules/
+_site/
+build/
+dist/
+
+# IDE
+.idea/
+.vscode/
+.worktrees/
+
+# AI 本地技能与规则配置(不随仓库发布)
+.claude/
+.agents/
+.superpowers/
+GEMINI.md
+
+# Runtime data (login states, downloaded media, remix outputs/caches, sqlite db, uploads)
+data/
+media/
+logs/
+*.db
+config.yaml
+
+# 仅将项目架构文档纳入版本管理；其他内部方案仍按需另行处理
+/docs/*
+!/docs/architecture.md
+
+# 品牌图标设计稿(暂不随仓库提交)
+assets/brand/
+
+# 本地忽略的临时目录
+_ref/
+
+# 本地临时缓存目录
+pytest-of-*/

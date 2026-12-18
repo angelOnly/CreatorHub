@@ -1,0 +1,868 @@
+"""新作品/评论/弹幕通知推送、媒体文件下载及失败重试。"""
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import datetime, timedelta
+import asyncio
+import json
+import random
+
+from sqlmodel import select
+
+from app.browser import fetch_facebook_post_detail, fetch_rednote_note_detail, fetch_twitter_tweet_detail, fetch_xhs_note_detail, fetch_youtube_video_detail
+from app.db import get_session
+from app.engine.monitor_helpers import MAX_AUTO_RETRY, _loads, _loads_list, _tiktok_download_session, log
+from app.models import ContentRecord, DouyinAccount, MAX_BENCHMARK_VIDEO_SECONDS, MonitorTarget, NotificationChannel
+from app.notifier import notify_all
+from app.pacing import download_stagger
+from app.platforms.bilibili import BilibiliClient, cookie_map_from_state as bili_cookie_map
+from app.platforms.douyin.extract import Aweme, MediaItem
+from app.platforms.facebook import FacebookClient, parse_facebook_aweme, post_url as fb_post_url
+from app.platforms.youtube import YouTubeClient, cookie_map_from_state as yt_cookie_map, parse_youtube_aweme, video_url as yt_video_url
+from app.platforms.instagram import InstagramClient
+from app.platforms.rednote import parse_rednote_detail
+from app.platforms.tiktok.urls import profile_url as tiktok_profile_url, video_url as tiktok_video_url
+from app.platforms.twitter import TwitterClient, parse_twitter_aweme
+from app.platforms.xhs import parse_note_detail
+from app.progress_hub import progress_hub
+from app.risk import OperationKind
+from app.settings import get_setting
+
+
+class MediaDownloadMixin:
+    async def _notify_comments(self, target_name: str, work_desc: str, comments: list):
+        with get_session() as s:
+            chans = s.exec(select(NotificationChannel)
+                           .where(NotificationChannel.enabled == True)).all()  # noqa: E712
+            channels = [{"type": c.type, "config": _loads(c.config)} for c in chans]
+        if not channels:
+            return
+        title = f"评论监控 · {target_name} 有 {len(comments)} 条新评论"
+        head = (work_desc or "")[:20]
+        lines = [f"作品:{head}"]
+        for c in comments[:6]:
+            lines.append(f"· {c['user_nickname']}: {c['text'][:40]}")
+        if len(comments) > 6:
+            lines.append(f"… 等共 {len(comments)} 条")
+        try:
+            await notify_all(channels, title, "\n".join(lines))
+        except Exception as e:
+            log.warning("评论通知失败: %s", e)
+
+    async def _notify_danmaku(self, target_name: str, work_desc: str,
+                              danmakus: list):
+        with get_session() as s:
+            chans = s.exec(select(NotificationChannel).where(
+                NotificationChannel.enabled == True)).all()  # noqa: E712
+            channels = [{"type": c.type, "config": _loads(c.config)} for c in chans]
+        if not channels:
+            return
+        title = f"弹幕监控 · {target_name} 有 {len(danmakus)} 条新弹幕"
+        lines = [f"作品:{(work_desc or '')[:20]}"]
+        for item in danmakus[:6]:
+            point = int(item.get("video_time_ms") or 0) // 1000
+            stamp = f"{point // 60}:{point % 60:02d}"
+            lines.append(f"· [{stamp}] {item.get('user_nickname') or '用户'}: "
+                         f"{(item.get('text') or '')[:40]}")
+        if len(danmakus) > 6:
+            lines.append(f"… 等共 {len(danmakus)} 条")
+        try:
+            await notify_all(channels, title, "\n".join(lines))
+        except Exception as e:
+            log.warning("弹幕通知失败: %s", e)
+
+    async def _notify_new(self, target_name: str, awemes: list):
+        """有新作品时推送到所有启用的通知渠道。"""
+        with get_session() as s:
+            chans = s.exec(select(NotificationChannel)
+                           .where(NotificationChannel.enabled == True)).all()  # noqa: E712
+            channels = [{"type": c.type, "config": _loads(c.config)} for c in chans]
+        if not channels:
+            return
+        title = f"主页作品监控 · {target_name} 新增 {len(awemes)} 个作品"
+        lines = []
+        for aw in awemes[:6]:
+            tag = "图集" if aw.media_type == "images" else "视频"
+            lines.append(f"· [{tag}] {(aw.desc or aw.aweme_id)[:30]}")
+        if len(awemes) > 6:
+            lines.append(f"… 等共 {len(awemes)} 个")
+        try:
+            await notify_all(channels, title, "\n".join(lines))
+        except Exception as e:
+            log.warning("通知发送失败: %s", e)
+
+    @staticmethod
+    def _publish_download_progress(record_id: int, aweme, data: dict) -> None:
+        dl = int(data.get("downloaded_bytes") or 0)
+        tot = int(data.get("total_bytes") or 0)
+        pct = round(min(99.5, (dl * 100.0) / tot), 1) if tot > 0 else None
+        progress_hub.upsert(
+            f"download:content:{record_id}",
+            category="monitor_download",
+            title=str(getattr(aweme, "desc", "") or getattr(aweme, "aweme_id", "") or f"作品 #{record_id}")[:120],
+            platform=str(getattr(aweme, "platform", "") or ""),
+            source_tab="monitors",
+            status="running",
+            phase=str(data.get("phase") or "downloading"),
+            phase_label=str(data.get("phase_label") or "正在下载媒体"),
+            determinate=tot > 0,
+            percent=pct,
+            current=dl,
+            total=tot,
+            unit="bytes",
+            speed_bps=data.get("speed_bps"),
+            eta_seconds=data.get("eta_seconds"),
+            extra={"record_id": record_id},
+        )
+
+    async def _download(self, record_id: int, aweme, base_dir: str = "", proxy: str = "",
+                        *, user_agent: str = "", cookies=None, referer: str = ""):
+        await download_stagger(0.15, 0.6)
+        async with self._sem:
+            if record_id in getattr(self, "_manual_dl_inflight", ()):
+                return
+            with get_session() as s:
+                rec = s.get(ContentRecord, record_id)
+                if rec is None or rec.download_status in {"done", "downloading"}:
+                    return
+                rec.download_status = "downloading"
+                s.add(rec); s.commit()
+            title = str(getattr(aweme, "desc", "") or getattr(aweme, "aweme_id", "") or f"作品 #{record_id}")[:120]
+            pf = str(getattr(aweme, "platform", "") or "")
+            progress_hub.upsert(
+                f"download:content:{record_id}",
+                immediate=True,
+                category="monitor_download",
+                title=title,
+                platform=pf,
+                source_tab="monitors",
+                status="running",
+                phase="downloading",
+                phase_label="开始下载媒体",
+                determinate=False,
+                percent=None,
+                unit="bytes",
+                extra={"record_id": record_id},
+            )
+            ok, path, err = await self.downloader.download_aweme(
+                aweme, base_dir, self._dl_proxy(proxy), user_agent=user_agent,
+                cookies=cookies, referer=referer,
+                on_progress=lambda d: self._publish_download_progress(record_id, aweme, d),
+            )
+            progress_hub.upsert(
+                f"download:content:{record_id}",
+                immediate=True,
+                category="monitor_download",
+                title=title,
+                platform=pf,
+                source_tab="monitors",
+                status="completed" if ok else "failed",
+                phase="completed" if ok else "failed",
+                phase_label="下载完成" if ok else "下载失败",
+                error="" if ok else str(err or ""),
+                determinate=True if ok else False,
+                percent=100.0 if ok else None,
+                extra={"record_id": record_id},
+            )
+            with get_session() as s:
+                rec = s.get(ContentRecord, record_id)
+                if rec:
+                    rec.download_status = "done" if ok else "failed"
+                    rec.local_path = path
+                    rec.error = err
+                    s.add(rec); s.commit()
+
+    # ── 失败重试 ──
+    def _rebuild_aweme(self, rec: ContentRecord, author_name: str) -> Aweme:
+        aw = Aweme(aweme_id=rec.aweme_id, desc=rec.desc, create_time=rec.create_time,
+                   author_name=author_name, media_type=rec.media_type,
+                   object_nonce_id=rec.xsec_token if rec.platform == "shipinhao" else "")
+        aw.platform = rec.platform or "douyin"
+        for m in _loads_list(rec.media_json) if rec.media_json else []:
+            if not isinstance(m, dict) or not m.get("url"):
+                continue
+            aw.medias.append(MediaItem(
+                url=m["url"],
+                kind=m.get("kind", "video"),
+                ext=m.get("ext", "mp4"),
+                index=m.get("index", 0),
+                decode_key=str(m.get("decode_key") or ""),
+                audio_url=str(m.get("audio_url") or ""),
+            ))
+        return aw
+
+    async def retry_download(self, record_id: int, *, interactive: bool = True) -> dict:
+        """重新下载某条作品。抖音视频直链被拒绝时，重新读取一次同一作品。
+        小红书:若当初连详情都没拿到(无媒体快照),这里会用 xsec_token 重新拉一次详情。"""
+        with get_session() as s:
+            rec = s.get(ContentRecord, record_id)
+            if not rec:
+                return {"ok": False, "error": "记录不存在"}
+            if rec.download_status == "downloading":
+                return {"ok": False, "error": "视频正在下载"}
+            t = s.get(MonitorTarget, rec.target_id)
+            base_dir = (t.download_dir if t else "") or get_setting(
+                "download_dir", self.cfg.engine.media_dir)
+            author_name = (t.nickname if t else "") or ""
+            platform = rec.platform or "douyin"
+            note_id = rec.aweme_id
+            note_tok = rec.xsec_token or ""
+            note_source = rec.xsec_source or ""
+            kind = (t.target_kind if t else "creator")
+            account_id = t.account_id if t else None
+            acc_state = ""
+            acc_proxy = ""
+            acc = None
+            identity = None
+            if t and t.account_id:
+                acc = s.get(DouyinAccount, t.account_id)
+                if acc:
+                    acc_state = acc.storage_state or ""
+                    acc_proxy = acc.proxy or ""
+                    identity_for = getattr(self.browser, "identity_for", None)
+                    if callable(identity_for):
+                        identity = identity_for(acc)
+            can_refresh_douyin = platform == "douyin" and rec.media_type == "video" and acc is not None
+            denied_douyin_url = can_refresh_douyin and "HTTP 403" in (rec.error or "")
+            quality = (t.video_quality or get_setting("video_quality", "highest")) if can_refresh_douyin else ""
+            douyin_ua = self._direct_request_ua(identity or acc) if can_refresh_douyin else ""
+            media_json = rec.media_json
+            aw = self._rebuild_aweme(rec, author_name)
+            if platform == "tiktok" and t and t.sec_uid:
+                aw.author_unique_id = t.sec_uid
+                aw.source_url = tiktok_video_url(aw.aweme_id, t.sec_uid)
+            needs_xhs_refetch = platform in {"xhs", "rednote"} and (
+                not media_json or not aw.medias)
+            needs_bili_refetch = platform == "bilibili" and (
+                not media_json or not aw.medias)
+            needs_ig_refetch = platform == "instagram" and (
+                not media_json or not aw.medias)
+            needs_tw_refetch = platform == "twitter" and (
+                not media_json or not aw.medias)
+            needs_fb_refetch = platform == "facebook" and (
+                not media_json or not aw.medias)
+            needs_yt_refetch = platform == "youtube" and (
+                not media_json or not aw.medias)
+            rec.download_status = "downloading"
+            if not needs_xhs_refetch and not needs_bili_refetch and not needs_ig_refetch and not needs_tw_refetch and not needs_fb_refetch and not needs_yt_refetch:
+                rec.retry_count = (rec.retry_count or 0) + 1
+            s.add(rec); s.commit()
+
+        if platform == "youtube" and (not media_json or not aw.medias):
+            aw.source_url = aw.source_url or yt_video_url(note_id)
+            aw.medias = [MediaItem(url=aw.source_url, kind="video", ext="mp4", index=0)]
+            media_json = json.dumps([{"url": aw.source_url, "kind": "video", "ext": "mp4", "index": 0}])
+            with get_session() as s:
+                rec = s.get(ContentRecord, record_id)
+                if rec:
+                    rec.retry_count = (rec.retry_count or 0) + 1
+                    rec.media_json = media_json
+                    s.add(rec); s.commit()
+
+        if platform == "facebook" and (not media_json or not aw.medias):
+            async def _refetch_fb():
+                target_u = aw.source_url or (note_id if str(note_id).startswith("http") else fb_post_url(note_id))
+                fcli = FacebookClient(
+                    acc_state,
+                    self._direct_request_ua(identity if identity is not None else acc),
+                    proxy=acc_proxy,
+                    timeout=self.cfg.engine.request_timeout_seconds,
+                )
+                async with fcli.session_scope():
+                    aw_f, err_f = await fcli.fetch_post_detail(target_u)
+                if (aw_f is None or not aw_f.medias) and identity is not None:
+                    raw_node, b_err = await fetch_facebook_post_detail(self.browser, identity, target_u)
+                    if raw_node:
+                        aw_f = parse_facebook_aweme(raw_node)
+                    err_f = err_f or b_err
+                return aw_f, err_f or ""
+
+            if account_id:
+                aw2, _fb_err = await self.guarded_read_pair(
+                    account_id, OperationKind.READ_HEAVY,
+                    f"retry-download:{record_id}", _refetch_fb,
+                    empty_result=None,
+                )
+            else:
+                aw2, _fb_err = await _refetch_fb()
+            if aw2 and aw2.medias:
+                aw = aw2
+                media_json = json.dumps([
+                    {
+                        "url": m.url,
+                        "kind": m.kind,
+                        "ext": m.ext,
+                        "index": m.index,
+                    }
+                    for m in aw.medias
+                ])
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec:
+                        rec.retry_count = (rec.retry_count or 0) + 1
+                        rec.media_json = media_json
+                        s.add(rec); s.commit()
+
+        if platform == "twitter" and (not media_json or not aw.medias):
+            async def _refetch_tw():
+                tcli = TwitterClient(
+                    acc_state,
+                    self._direct_request_ua(identity if identity is not None else acc),
+                    proxy=acc_proxy,
+                    timeout=self.cfg.engine.request_timeout_seconds,
+                )
+                async with tcli.session_scope():
+                    aw_t, _raw_t, err_t = await tcli.fetch_tweet_syndication(note_id)
+                if (aw_t is None or not aw_t.medias) and identity is not None:
+                    raw_node, b_err = await fetch_twitter_tweet_detail(
+                        self.browser, identity, note_id, block_media=self.cfg.engine.block_media_resources
+                    )
+                    if raw_node:
+                        aw_t = parse_twitter_aweme(raw_node)
+                    err_t = err_t or b_err
+                return aw_t, err_t or ""
+
+            if account_id:
+                aw2, tw_err = await self.guarded_read_pair(
+                    account_id, OperationKind.READ_HEAVY,
+                    f"retry-download:{record_id}", _refetch_tw,
+                    empty_result=None,
+                )
+            else:
+                aw2, tw_err = await _refetch_tw()
+            if aw2 and aw2.medias:
+                aw = aw2
+                media_json = json.dumps([
+                    {
+                        "url": m.url,
+                        "kind": m.kind,
+                        "ext": m.ext,
+                        "index": m.index,
+                    }
+                    for m in aw.medias
+                ])
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec:
+                        rec.retry_count = (rec.retry_count or 0) + 1
+                        rec.media_json = media_json
+                        s.add(rec); s.commit()
+            else:
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec:
+                        rec.retry_count = (rec.retry_count or 0) + 1
+                        rec.download_status = "failed"
+                        rec.error = tw_err or "重拉 Twitter 推文详情仍无可用媒体直链(可能为纯文本推文)"
+                        s.add(rec); s.commit()
+                return {"ok": False, "error": tw_err or "重拉 Twitter 推文详情仍无可用媒体直链"}
+
+        if platform == "instagram" and (not media_json or not aw.medias):
+            async def _refetch_ig():
+                icli = InstagramClient(
+                    acc_state,
+                    self._direct_request_ua(identity if identity is not None else acc),
+                    proxy=acc_proxy,
+                    timeout=self.cfg.engine.request_timeout_seconds,
+                    account_seed=(
+                        (getattr(identity, "fp_seed", "") or getattr(identity, "profile_dir", ""))
+                        if identity is not None
+                        else (acc.fp_seed or acc.profile_dir or "" if acc else "")
+                    ),
+                    timezone_id=(
+                        getattr(identity, "timezone_id", "America/New_York")
+                        if identity is not None
+                        else (acc.timezone_id or "America/New_York" if acc else "America/New_York")
+                    ),
+                )
+                async with icli.session_scope():
+                    aw_i, _raw_m, err_i = await icli.fetch_media_info(note_id)
+                return aw_i, err_i or ""
+
+            if account_id:
+                aw2, ig_err = await self.guarded_read_pair(
+                    account_id, OperationKind.READ_HEAVY,
+                    f"retry-download:{record_id}", _refetch_ig,
+                    empty_result=None,
+                )
+            else:
+                aw2, ig_err = await _refetch_ig()
+            if aw2 and aw2.medias:
+                aw = aw2
+                media_json = json.dumps([
+                    {
+                        "url": m.url,
+                        "kind": m.kind,
+                        "ext": m.ext,
+                        "index": m.index,
+                    }
+                    for m in aw.medias
+                ])
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec:
+                        rec.retry_count = (rec.retry_count or 0) + 1
+                        rec.media_json = media_json
+                        s.add(rec); s.commit()
+            else:
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec:
+                        rec.retry_count = (rec.retry_count or 0) + 1
+                        rec.download_status = "failed"
+                        rec.error = ig_err or "重拉 Instagram 作品详情仍无可用媒体直链"
+                        s.add(rec); s.commit()
+                return {"ok": False, "error": ig_err or "重拉 Instagram 作品详情仍无可用媒体直链"}
+
+        if platform == "bilibili" and (not media_json or not aw.medias):
+            async def _refetch_bili():
+                bcli = BilibiliClient(
+                    acc_state,
+                    self._direct_request_ua(identity if identity is not None else acc),
+                    proxy=acc_proxy,
+                    timeout=self.cfg.engine.request_timeout_seconds,
+                )
+                async with bcli.session_scope():
+                    return await bcli.fetch_aweme_by_work(note_id, with_play_url=True)
+
+            if account_id:
+                aw2, berr = await self.guarded_read_pair(
+                    account_id, OperationKind.READ_HEAVY,
+                    f"retry-download:{record_id}", _refetch_bili,
+                    empty_result=None,
+                )
+            else:
+                aw2, berr = await _refetch_bili()
+            if aw2 and aw2.medias:
+                aw = aw2
+                media_json = json.dumps([
+                    {
+                        "url": m.url,
+                        "kind": m.kind,
+                        "ext": m.ext,
+                        "index": m.index,
+                        **(
+                            {"audio_url": m.audio_url}
+                            if getattr(m, "audio_url", "")
+                            else {}
+                        ),
+                    }
+                    for m in aw.medias
+                ])
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec:
+                        rec.retry_count = (rec.retry_count or 0) + 1
+                        rec.media_json = media_json
+                        s.add(rec); s.commit()
+            else:
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec:
+                        rec.retry_count = (rec.retry_count or 0) + 1
+                        rec.download_status = "failed"
+                        rec.error = berr or "重拉 B 站稿件详情仍无可用直链"
+                        s.add(rec); s.commit()
+                return {"ok": False, "error": berr or "重拉 B 站稿件详情仍无可用直链"}
+
+        # 小红书 / 海外小红书:无媒体快照时,重新拉详情补齐媒体直链
+        if platform == "rednote" and (not media_json or not aw.medias):
+            rmode = self._rednote_read_mode()
+            rcli = (
+                self._rednote_client(identity, acc_state, acc_proxy)
+                if rmode in {"api", "hybrid"}
+                else None
+            )
+            use_browser = rmode == "browser" or rcli is None
+            if not account_id:
+                derr = "监控目标未绑定海外小红书账号,请先编辑监控并选择账号"
+            else:
+                async def _refetch_rn_detail():
+                    try:
+                        if not use_browser and rcli is not None:
+                            try:
+                                async with rcli.session_scope():
+                                    detail = await rcli.note_detail(
+                                        note_id, xsec_token=note_tok,
+                                        xsec_source=note_source or ("pc_search" if kind == "keyword" else "pc_user"))
+                                if detail or rmode == "api":
+                                    return detail, ""
+                            except Exception as api_exc:
+                                if rmode == "api":
+                                    return {}, str(api_exc)
+                        if identity is None:
+                            return {}, "缺少浏览器身份"
+                        return await fetch_rednote_note_detail(
+                            self.browser, identity, note_id,
+                            xsec_token=note_tok,
+                            xsec_source=note_source or ("pc_search" if kind == "keyword" else "pc_feed"),
+                            block_media=self.cfg.engine.block_media_resources)
+                    except Exception as exc:
+                        return {}, str(exc)
+
+                card, derr = await self.guarded_read_pair(
+                    account_id, OperationKind.READ_HEAVY,
+                    f"retry-download:{record_id}", _refetch_rn_detail,
+                    empty_result={})
+                if not str(derr or "").startswith("risk_deferred:"):
+                    with get_session() as s:
+                        rec = s.get(ContentRecord, record_id)
+                        if rec:
+                            rec.retry_count = (rec.retry_count or 0) + 1
+                            s.add(rec); s.commit()
+            aw2 = parse_rednote_detail(card or {}, {"note_id": note_id}) if (account_id and card) else None
+            if aw2 and aw2.medias:
+                aw = aw2
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec:
+                        rec.media_type = aw.media_type
+                        rec.create_time = aw.create_time or rec.create_time
+                        rec.like_count = aw.like_count or rec.like_count
+                        rec.comment_count = aw.comment_count or rec.comment_count
+                        rec.cover_url = aw.cover or rec.cover_url
+                        rec.media_json = json.dumps([{"url": m.url, "kind": m.kind,
+                                                      "ext": m.ext, "index": m.index}
+                                                     for m in aw.medias])
+                        s.add(rec); s.commit()
+            else:
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec:
+                        rec.download_status = "failed"
+                        rec.error = derr or "重拉海外小红书详情仍无媒体(笔记可能已删/私密)"
+                        s.add(rec); s.commit()
+                return {"ok": False, "error": derr or "重拉海外小红书详情仍无媒体"}
+        elif platform == "xhs" and (not media_json or not aw.medias):
+            browser_reads = bool(identity is not None and self._xhs_browser_reads_enabled())
+            client = None if browser_reads else self._xhs_client(
+                identity, acc_state, acc_proxy)
+            if not account_id:
+                derr = "监控目标未绑定小红书账号,请先编辑监控并选择账号"
+            elif browser_reads or client:
+                derr = ""
+            else:
+                derr = "账号登录态缺少 a1,请重新扫码登录"
+            card = {}
+            if browser_reads or client:
+                async def _refetch_note_detail():
+                    try:
+                        if browser_reads:
+                            return await fetch_xhs_note_detail(
+                                self.browser, identity, note_id,
+                                xsec_token=note_tok,
+                                xsec_source=note_source or ("pc_search" if kind == "keyword"
+                                             else "pc_feed"),
+                                block_media=self.cfg.engine.block_media_resources)
+                        detail = await client.note_detail(
+                            note_id, xsec_token=note_tok,
+                            xsec_source=note_source or ("pc_search" if kind == "keyword"
+                                         else "pc_user"))
+                        return detail, ""
+                    except Exception as exc:
+                        return {}, str(exc)
+
+                card, derr = await self.guarded_read_pair(
+                    account_id, OperationKind.READ_HEAVY,
+                    f"retry-download:{record_id}", _refetch_note_detail,
+                    empty_result={})
+                if not str(derr or "").startswith("risk_deferred:"):
+                    with get_session() as s:
+                        rec = s.get(ContentRecord, record_id)
+                        if rec:
+                            rec.retry_count = (rec.retry_count or 0) + 1
+                            s.add(rec)
+                            s.commit()
+            aw2 = parse_note_detail(card or {}, {"note_id": note_id}) if card else None
+            if aw2 and aw2.medias:
+                aw = aw2
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec:
+                        rec.media_type = aw.media_type
+                        rec.create_time = aw.create_time or rec.create_time
+                        rec.like_count = aw.like_count or rec.like_count
+                        rec.comment_count = aw.comment_count or rec.comment_count
+                        rec.cover_url = aw.cover or rec.cover_url
+                        rec.media_json = json.dumps([{"url": m.url, "kind": m.kind,
+                                                      "ext": m.ext, "index": m.index}
+                                                     for m in aw.medias])
+                        s.add(rec); s.commit()
+            else:
+                with get_session() as s:
+                    rec = s.get(ContentRecord, record_id)
+                    if rec:
+                        rec.download_status = "failed"
+                        rec.error = derr or "重拉详情仍无媒体(笔记可能已删/私密)"
+                        s.add(rec); s.commit()
+                return {"ok": False, "error": derr or "重拉详情仍无媒体"}
+        elif not denied_douyin_url and (not media_json or not aw.medias):
+            with get_session() as s:
+                rec = s.get(ContentRecord, record_id)
+                if rec:
+                    rec.download_status = "failed"
+                    rec.error = "无媒体直链快照,请对该目标重新抓取"
+                    s.add(rec); s.commit()
+            return {"ok": False, "error": "无媒体直链快照"}
+
+        download_ua = ""
+        download_cookies = None
+        download_referer = ""
+        if platform == "tiktok" and acc is not None and identity is not None:
+            download_ua, download_cookies = _tiktok_download_session(
+                acc, identity, self.cfg.engine.user_agent)
+            download_referer = aw.source_url or tiktok_profile_url(
+                t.sec_uid if t else "")
+        elif platform == "bilibili":
+            download_ua = self._direct_request_ua(identity if identity is not None else acc)
+            if acc_state:
+                download_cookies = bili_cookie_map(acc_state)
+            download_referer = aw.source_url or f"https://www.bilibili.com/video/{note_id}"
+        elif platform == "instagram":
+            download_ua = self._direct_request_ua(identity if identity is not None else acc)
+            download_referer = "https://www.instagram.com/"
+        elif platform == "twitter":
+            download_ua = self._direct_request_ua(identity if identity is not None else acc)
+            download_referer = "https://x.com/"
+        elif platform == "facebook":
+            download_ua = self._direct_request_ua(identity if identity is not None else acc)
+            download_referer = "https://www.facebook.com/"
+        elif platform == "youtube":
+            download_ua = self._direct_request_ua(identity if identity is not None else acc)
+            download_referer = "https://www.youtube.com/"
+            if acc_state:
+                download_cookies = yt_cookie_map(acc_state)
+        refreshed_media_json = ""
+        if denied_douyin_url:
+            ok, path, err = False, "", "HTTP 403"
+        else:
+            ok, path, err = await self.downloader.download_aweme(
+                aw, base_dir, self._dl_proxy(acc_proxy), user_agent=download_ua,
+                cookies=download_cookies, referer=download_referer,
+                on_progress=lambda d: self._publish_download_progress(record_id, aw, d),
+            )
+        if not ok and can_refresh_douyin and "HTTP 403" in str(err):
+            from app.engine.share_downloader import ShareDownloadError
+            from app.services.share_native import resolve_douyin_download_source
+
+            # 重新读取平台发给绑定账号的作品详情，沿用其网络和账号读取规则。
+            try:
+                source = await resolve_douyin_download_source(
+                    f"https://www.douyin.com/video/{note_id}", account_id=account_id,
+                    quality=quality, proxy=acc_proxy, user_agent=douyin_ua,
+                    interactive_read=interactive,
+                )
+            except ShareDownloadError as exc:
+                err = f"重新读取抖音作品失败：{exc}"
+            else:
+                if source and source.aweme.aweme_id == note_id and source.aweme.media_type == "video" and source.aweme.medias:
+                    aw = source.aweme
+                    refreshed_media_json = json.dumps([asdict(media) for media in aw.medias])
+                    ok, path, err = await self.downloader.download_aweme(
+                        aw, base_dir, self._dl_proxy(acc_proxy), user_agent=source.user_agent,
+                        on_progress=lambda d: self._publish_download_progress(record_id, aw, d),
+                    )
+                else:
+                    err = "重新读取抖音作品失败：未取得这条视频的新地址"
+        if not ok and platform == "bilibili" and not needs_bili_refetch and "403" in str(err):
+            # B 站 CDN 防盗链签名过期时自动重拉一次最新直链重试下载
+            bcli_refresh = BilibiliClient(
+                acc_state,
+                download_ua or self.cfg.engine.user_agent,
+                proxy=acc_proxy,
+                timeout=self.cfg.engine.request_timeout_seconds,
+            )
+            async with bcli_refresh.session_scope():
+                aw_fresh, _ = await bcli_refresh.fetch_aweme_by_work(note_id, with_play_url=True)
+            if aw_fresh and aw_fresh.medias:
+                aw = aw_fresh
+                ok, path, err = await self.downloader.download_aweme(
+                    aw, base_dir, self._dl_proxy(acc_proxy), user_agent=download_ua,
+                    cookies=download_cookies, referer=download_referer)
+        elif not ok and platform == "instagram" and not needs_ig_refetch and "403" in str(err):
+            icli_refresh = InstagramClient(
+                acc_state,
+                download_ua or self.cfg.engine.user_agent,
+                proxy=acc_proxy,
+                timeout=self.cfg.engine.request_timeout_seconds,
+            )
+            async with icli_refresh.session_scope():
+                aw_fresh, _raw_m, _ = await icli_refresh.fetch_media_info(note_id)
+            if aw_fresh and aw_fresh.medias:
+                aw = aw_fresh
+                ok, path, err = await self.downloader.download_aweme(
+                    aw, base_dir, self._dl_proxy(acc_proxy), user_agent=download_ua,
+                    cookies=download_cookies, referer=download_referer)
+        elif not ok and platform == "twitter" and not needs_tw_refetch and "403" in str(err):
+            tcli_refresh = TwitterClient(
+                acc_state,
+                download_ua or self.cfg.engine.user_agent,
+                proxy=acc_proxy,
+                timeout=self.cfg.engine.request_timeout_seconds,
+            )
+            async with tcli_refresh.session_scope():
+                aw_fresh, _raw_t, _ = await tcli_refresh.fetch_tweet_syndication(note_id)
+            if aw_fresh and aw_fresh.medias:
+                aw = aw_fresh
+                ok, path, err = await self.downloader.download_aweme(
+                    aw, base_dir, self._dl_proxy(acc_proxy), user_agent=download_ua,
+                    cookies=download_cookies, referer=download_referer)
+        with get_session() as s:
+            rec = s.get(ContentRecord, record_id)
+            if rec:
+                rec.download_status = "done" if ok else "failed"
+                if refreshed_media_json:
+                    rec.media_json = refreshed_media_json
+                rec.local_path = path
+                rec.error = err
+                if ok:
+                    rec.next_retry_at = None
+                else:
+                    backoff_sec = min(1800.0, 120.0 * (2 ** max(0, int(rec.retry_count or 1) - 1)))
+                    rec.next_retry_at = datetime.utcnow() + timedelta(
+                        seconds=backoff_sec * random.uniform(0.85, 1.35)
+                    )
+                s.add(rec); s.commit()
+        progress_hub.upsert(
+            f"download:content:{record_id}",
+            immediate=True,
+            category="monitor_download",
+            title=str(getattr(aw, "desc", "") or getattr(aw, "aweme_id", "") or f"作品 #{record_id}")[:120],
+            platform=str(platform or ""),
+            source_tab="monitors",
+            status="completed" if ok else "failed",
+            phase="completed" if ok else "failed",
+            phase_label="下载完成" if ok else "下载失败",
+            error="" if ok else str(err or ""),
+            determinate=True if ok else False,
+            percent=100.0 if ok else None,
+            extra={"record_id": record_id},
+        )
+        return {"ok": ok, "error": err}
+
+    def enqueue_batch_content_downloads(self, record_ids: list[int], *, interactive: bool = True) -> dict:
+        """把多条未下载/失败的监控作品投入后台异步下载队列，受下载信号量限流。"""
+        from app import runtime as app_runtime
+        from app.services import contents as contents_service
+
+        inflight: set[int] = self.__dict__.setdefault("_manual_dl_inflight", set())
+        queued_ids: list[int] = []
+        skipped_done = 0
+        skipped_running = 0
+        missing = 0
+
+        with get_session() as s:
+            for rid in record_ids:
+                rec = s.get(ContentRecord, rid)
+                if rec is None:
+                    missing += 1
+                    continue
+                if rid in inflight or rec.download_status == "downloading":
+                    skipped_running += 1
+                    continue
+                if rec.download_status == "done" and contents_service._content_local_media_paths(rec):
+                    skipped_done += 1
+                    continue
+                rec.download_status = "pending"
+                rec.next_retry_at = None
+                s.add(rec)
+                inflight.add(rid)
+                queued_ids.append(rid)
+                progress_hub.upsert(
+                    f"download:content:{rid}",
+                    immediate=True,
+                    category="monitor_download",
+                    title=str(rec.desc or rec.aweme_id or f"作品 #{rid}")[:120],
+                    platform=str(rec.platform or ""),
+                    source_tab="monitors",
+                    status="queued",
+                    phase="queued",
+                    phase_label="已加入批量下载队列",
+                    determinate=False,
+                    percent=None,
+                    unit="bytes",
+                    extra={"record_id": rid},
+                )
+            if queued_ids:
+                s.commit()
+
+        async def _run_one(rid: int) -> None:
+            try:
+                await download_stagger(0.15, 0.5)
+                async with self._sem:
+                    await self.retry_download(rid, interactive=interactive)
+            except asyncio.CancelledError:
+                with get_session() as s:
+                    rec = s.get(ContentRecord, rid)
+                    if rec and rec.download_status in {"pending", "downloading"}:
+                        rec.download_status = "skipped"
+                        s.add(rec)
+                        s.commit()
+                raise
+            except Exception as exc:
+                log.warning("批量补下载异常(record=%s): %s", rid, exc)
+                with get_session() as s:
+                    rec = s.get(ContentRecord, rid)
+                    if rec and rec.download_status != "done":
+                        rec.download_status = "failed"
+                        rec.error = str(exc)[:300]
+                        s.add(rec)
+                        s.commit()
+                progress_hub.upsert(
+                    f"download:content:{rid}",
+                    immediate=True,
+                    category="monitor_download",
+                    title=f"作品 #{rid}",
+                    source_tab="monitors",
+                    status="failed",
+                    phase="failed",
+                    phase_label="下载失败",
+                    error=str(exc)[:300],
+                    determinate=False,
+                    percent=None,
+                    extra={"record_id": rid},
+                )
+            finally:
+                inflight.discard(rid)
+
+        for rid in queued_ids:
+            bg_task = asyncio.create_task(_run_one(rid))
+            app_runtime._background_tasks.add(bg_task)
+            bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
+
+        return {
+            "ok": True,
+            "queued": len(queued_ids),
+            "queued_ids": queued_ids,
+            "skipped_done": skipped_done,
+            "skipped_running": skipped_running,
+            "missing": missing,
+        }
+
+    async def _retry_failed(self):
+        """自动重试可安全复用媒体快照的失败作品(带指数退避与单轮并发限流)。"""
+        now = datetime.utcnow()
+        with get_session() as s:
+            rows = list(s.exec(
+                select(ContentRecord.id)
+                .where(ContentRecord.download_status == "failed")
+                .where((ContentRecord.media_type != "video") | (ContentRecord.duration <= MAX_BENCHMARK_VIDEO_SECONDS))
+                .where(ContentRecord.retry_count < MAX_AUTO_RETRY)).all())
+            ids = []
+            for rid in rows:
+                record = s.get(ContentRecord, rid)
+                if record is None:
+                    continue
+                if record.next_retry_at and record.next_retry_at > now:
+                    continue
+                if record.platform in {"xhs", "rednote"}:
+                    media = _loads(record.media_json)
+                    if not isinstance(media, list) or not any(
+                            isinstance(item, dict) and isinstance(item.get("url"), str)
+                            and item["url"].strip() for item in media):
+                        continue
+                ids.append(rid)
+                if len(ids) >= 3:
+                    break
+        for rid in ids:
+            await self.retry_download(rid, interactive=False)

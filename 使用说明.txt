@@ -1,0 +1,24 @@
+CreatorHub 同事源码包使用说明
+
+本包包含项目源码、config.yaml、示例配置与许可证；不包含本机账号登录态、数据库、抓取数据、下载素材、日志和本地模型密钥。同事需自行登录账号并配置模型。
+
+一、安装环境
+1. 安装 Python 3.10 或更高版本，建议 3.12。
+2. 安装 Node.js 18 或更高版本及 npm；小红书发布等功能需要 Node.js。
+3. 首次启动需联网下载 Python 依赖和 Patchright Chromium。
+4. 视频处理按使用功能及实际提示准备 FFmpeg。
+
+二、启动
+解压后进入 creatorhub 目录。macOS / Linux 在终端执行 ./start.sh，或 python3 creatorhub.py；Windows 双击 start.cmd 或在终端执行 python creatorhub.py。首次启动会尝试创建 .venv，安装 Python 依赖、浏览器组件和 Node 依赖，然后打开工作台。不要在首次启动时使用 --skip-install。默认地址为 http://127.0.0.1:8000/ 。
+
+三、安装排查
+本机 Intel Mac、Python 3.12 的隔离安装测试中，cryptography 的最新版本尝试从源码准备 Rust 编译环境，可能长时间等待。遇到这一情况，可中断安装，在 creatorhub 目录执行以下命令，然后重新启动：
+
+python3 -m venv .venv
+.venv/bin/python -m pip install 'cryptography==46.0.7'
+./start.sh
+
+本机测试中，预装该版本后 Python 和 Node 依赖安装成功、服务模块导入成功。此测试跳过了浏览器下载安装，也没有启动服务；其他系统、Python 版本和网络环境尚未验证。
+
+四、配置
+config.yaml 已包含在本包中；当前配置与 config.example.yaml 除注释外一致。模型配置和账号登录信息保存在本地数据库中，本包不包含这些信息，请同事按需自行配置并登录。请保留并遵循 LICENSE 和第三方许可。

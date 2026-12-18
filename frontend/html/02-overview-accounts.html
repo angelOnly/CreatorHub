@@ -1,0 +1,454 @@
+  <section data-panel="overview">
+  <section class="stats" aria-label="概览统计">
+    <div class="stat"><span class="stat-ic a"><svg><use href="#i-user"/></svg></span><div><div class="stat-v" id="stat-acc">—</div><div class="stat-l">已登录账号</div></div></div>
+    <div class="stat"><span class="stat-ic b"><svg><use href="#i-target"/></svg></span><div><div class="stat-v" id="stat-mon">—</div><div class="stat-l">监控中目标</div></div></div>
+    <div class="stat"><span class="stat-ic c"><svg><use href="#i-download"/></svg></span><div><div class="stat-v" id="stat-dl">—</div><div class="stat-l">已下载作品</div></div></div>
+    <div class="stat"><span class="stat-ic d"><svg><use href="#i-msg"/></svg></span><div><div class="stat-v" id="stat-cmt">—</div><div class="stat-l">抓取评论</div></div></div>
+  </section>
+  <div class="overview-grid">
+    <div class="card chart-card">
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-bolt"/></svg></span>
+        <h2>近 7 天采集 <span class="sub">每日新增作品 / 评论</span></h2>
+        <div class="chart-legend">
+          <span><i class="lg-a"></i>作品</span>
+          <span><i class="lg-b"></i>评论</span>
+        </div>
+      </div>
+      <div class="chart-wrap" id="overview-chart" role="group" aria-label="近七天每日新增作品与评论数量"><div class="chart-empty">加载中…</div></div>
+    </div>
+    <aside class="card quick-card" aria-labelledby="quick-title">
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-bolt"/></svg></span>
+        <h2 id="quick-title">快捷操作 <span class="sub">常用入口</span></h2>
+      </div>
+      <div class="quick-actions">
+        <button class="quick-action" type="button" onclick="switchTab('accounts', true)">
+          <span class="qa-ic"><svg><use href="#i-user"/></svg></span>
+          <span class="qa-copy"><b>管理平台账号</b><span>登录、检查状态与配置代理</span></span>
+          <svg><use href="#i-next"/></svg>
+        </button>
+        <button class="quick-action notsh-only" type="button" onclick="switchTab('monitors', true)">
+          <span class="qa-ic"><svg><use href="#i-target"/></svg></span>
+          <span class="qa-copy"><b>添加主页作品监控</b><span>持续追踪创作者主页新作品与下载</span></span>
+          <svg><use href="#i-next"/></svg>
+        </button>
+        <button class="quick-action" type="button" onclick="switchTab('share-download', true)">
+          <span class="qa-ic"><svg><use href="#i-download"/></svg></span>
+          <span class="qa-copy"><b>解析分享链接</b><span>识别作品并保存到本地</span></span>
+          <svg><use href="#i-next"/></svg>
+        </button>
+        <button class="quick-action" type="button" onclick="exportMonitorReport(this)">
+          <span class="qa-ic"><svg><use href="#i-download"/></svg></span>
+          <span class="qa-copy"><b>&#x5BFC;&#x51FA;&#x76D1;&#x63A7;&#x62A5;&#x544A;</b><span>&#x5C06;&#x5F53;&#x524D;&#x5E73;&#x53F0;&#x7684;&#x4F5C;&#x54C1;&#x3001;&#x8BC4;&#x8BBA;&#x4E0E;&#x5F39;&#x5E55;&#x6574;&#x7406;&#x4E3A; Excel</span></span>
+          <svg><use href="#i-next"/></svg>
+        </button>
+      </div>
+    </aside>
+  </div>
+  <div class="platform-callout" role="note">
+    <svg aria-hidden="true"><use href="#i-info"/></svg>
+    <div><b>平台数据彼此独立</b><p>切换平台后，账号、采集与任务数据会独立展示；通知和下载设置全局共用。TikTok、哔哩哔哩、Instagram 与 Twitter 均已提供登录、采集、本账号作品与数据、发布及受控写操作，暂不含直播。</p></div>
+  </div>
+  </section>
+
+  <section data-panel="media-hub">
+    <div id="wb-media-hub-root" class="wb-react-island"></div>
+  </section>
+
+  <section data-panel="remix-studio">
+    <div id="wb-remix-studio-root" class="wb-react-island"></div>
+  </section>
+
+  <section data-panel="accounts">
+    <!-- 登录 / 账号 -->
+    <div class="card" data-section="accounts">
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-user"/></svg></span>
+        <h2>账号矩阵 <span class="sub">多平台分组 / 批量运维 / 登录管理</span></h2>
+      </div>
+      <div id="wb-account-matrix-root" class="wb-react-island"></div>
+      <div class="row" style="margin-bottom:14px;flex-wrap:wrap">
+        <button class="dy-only" onclick="startLogin()"><svg><use href="#i-qr"/></svg>扫码登录</button>
+        <button class="ghost dy-only" onclick="startCreatorLogin()"><svg><use href="#i-login"/></svg>创作者登录</button>
+        <button class="ghost dy-only" onclick="toggleCookie()">Cookie 粘贴</button>
+        <button class="xhs-only" onclick="startXhsLogin()"><svg><use href="#i-qr"/></svg>小红书扫码登录</button>
+        <button class="ghost xhs-only" onclick="startXhsCreatorLogin()"><svg><use href="#i-send"/></svg>小红书创作者登录</button>
+        <button class="ghost xhs-only" onclick="toggleCookie()">Cookie 粘贴</button>
+        <button class="rn-only" onclick="startRednoteLogin()"><svg><use href="#i-qr"/></svg>海外小红书扫码登录</button>
+        <button class="ghost rn-only" onclick="startRednoteCreatorLogin()"><svg><use href="#i-send"/></svg>海外小红书创作者登录</button>
+        <button class="ghost rn-only" onclick="toggleCookie()">Cookie 粘贴</button>
+        <button class="ks-only" onclick="startKsLogin()"><svg><use href="#i-qr"/></svg>快手扫码登录</button>
+        <button class="ghost ks-only" onclick="startKsCreatorLogin()" title="普通快手扫码登录已可用于发布；仅在创作平台仍提示登录时使用"><svg><use href="#i-send"/></svg>创作平台登录（备用）</button>
+        <button class="ghost ks-only" onclick="toggleCookie()">Cookie 粘贴</button>
+        <button class="sh-only" onclick="startChannelsLogin()"><svg><use href="#i-login"/></svg>视频号登录</button>
+        <button class="tk-only" onclick="startTikTokLogin()"><svg><use href="#i-login"/></svg>TikTok 登录</button>
+        <button class="bili-only" onclick="startBilibiliLogin()"><svg><use href="#i-qr"/></svg>哔哩哔哩扫码登录</button>
+        <button class="ghost bili-only" onclick="toggleCookie()">Cookie 粘贴</button>
+        <button class="ig-only" onclick="startInstagramLogin()"><svg><use href="#i-login"/></svg>Instagram 登录</button>
+        <button class="tw-only" onclick="startTwitterLogin()"><svg><use href="#i-login"/></svg>Twitter 登录</button>
+        <button class="ghost tw-only" onclick="toggleCookie()">Token / Cookie 登录</button>
+        <button class="fb-only" onclick="startFacebookLogin()"><svg><use href="#i-login"/></svg>Facebook 登录</button>
+        <button class="ghost fb-only" onclick="toggleCookie()">Cookie 粘贴登录</button>
+        <button class="yt-only" onclick="startYouTubeLogin()"><svg><use href="#i-login"/></svg>YouTube 登录</button>
+        <button class="ghost yt-only" onclick="toggleCookie()">Cookie 粘贴登录</button>
+        <button class="ghost ig-only" onclick="toggleCookie()">Cookie 粘贴</button>
+      </div>
+      <div id="qrbox" style="display:none;margin-bottom:14px">
+        <div class="mut" id="qrstatus">准备中…</div>
+      </div>
+      <div id="cookiebox" style="display:none" class="stack">
+        <div>
+          <label class="field" for="ck-nick">账号备注(可选)</label>
+          <input id="ck-nick" placeholder="例如:主号">
+        </div>
+        <div>
+          <label class="field" for="ck-val" id="ck-label">完整 Cookie(含 sessionid)</label>
+          <textarea id="ck-val" placeholder="从浏览器开发者工具复制完整 Cookie"></textarea>
+        </div>
+        <button onclick="saveCookie()"><svg><use href="#i-check"/></svg>保存</button>
+      </div>
+      <div class="table-wrap mini-table"><table id="acc-table" aria-label="平台账号列表"><thead><tr><th>账号与环境</th><th>状态与负载</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+    </div>
+
+    <!-- 指纹 Chromium 多版本内核 -->
+    <div class="card" data-section="runtime">
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-film"/></svg></span>
+        <h2>浏览器内核 <span class="sub">多版本管理 · 账号固定绑定</span></h2>
+      </div>
+      <p class="mut" style="font-size:12px;margin:-4px 0 12px">
+        扫描当前机器的 Chromium 安装目录，或手动添加 <code>chrome.exe</code> / <code>chrome</code>。
+        每台机器可以使用不同路径；每个账号可在上方「环境」中固定选择一个版本，不同版本使用独立 Profile。
+        新指纹环境首次登录或手动打开时会附带环境体检标签；外部检测页会读取当前出口 IP 与浏览器特征。
+        <br>当前扫描目录：<code id="runtime-root">读取中…</code>
+      </p>
+      <div class="form-actions">
+        <button class="ghost" onclick="scanBrowserRuntimes()"><svg><use href="#i-eye"/></svg>扫描内核目录</button>
+        <button class="ghost" onclick="addBrowserRuntime()"><svg><use href="#i-plus"/></svg>手动添加 chrome.exe</button>
+      </div>
+      <div class="table-wrap mini-table"><table id="runtime-table" aria-label="浏览器内核列表"><thead><tr><th>内核与路径</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
+    </div>
+
+    <!-- 代理池(提前配置好,账号从池里关联) -->
+    <div class="card" data-section="proxies">
+      <div class="card-head px-card-head">
+        <div class="px-head-main">
+          <span class="card-ic"><svg><use href="#i-shield"/></svg></span>
+          <div>
+            <h2>代理池 <span class="sub">提前配置 · 账号关联使用</span></h2>
+            <p class="mut proxy-pool-intro">推荐一号一独立代理防多号关联；支持 HTTP / SOCKS5 及多种服务商账密导出格式自动识别。</p>
+          </div>
+        </div>
+        <div class="px-head-actions">
+          <button type="button" class="ghost sm" onclick="importProxies()" title="多行粘贴批量导入代理"><svg><use href="#i-plus"/></svg>批量导入</button>
+          <button type="button" class="ghost sm" id="px-btn-test-all" onclick="testAllProxies()" title="并发检测全部节点连通性与出口归属地"><svg><use href="#i-bolt"/></svg>全部测试</button>
+          <button type="button" class="ghost sm" onclick="assignAllProxies()" title="给所有未配置代理的账号按空闲优先自动分配"><svg><use href="#i-network"/></svg>给无代理账号分配</button>
+        </div>
+      </div>
+
+      <div id="px-kpi-bar" class="px-kpi-bar" role="tablist" aria-label="代理池筛选与统计"></div>
+
+      <div class="px-quick-add">
+        <div class="px-quick-grid">
+          <div class="form-field px-url-col">
+            <label for="px-url">代理地址 <span class="mut" style="font-weight:400">（自动识别协议与 6 种账密格式）</span></label>
+            <input id="px-url" aria-describedby="px-input-hint" autocomplete="off" spellcheck="false"
+                   placeholder="粘贴地址，例：socks5://user:pass@host:port 或 主机:端口:用户名:密码"
+                   onkeydown="if(event.key==='Enter'){event.preventDefault();addProxy();}">
+          </div>
+          <div class="form-field px-lbl-col">
+            <label for="px-label">节点备注 <span class="mut" style="font-weight:400">（留空按地区自动命名）</span></label>
+            <input id="px-label" placeholder="例如：美区静态-01 / 广东住宅"
+                   onkeydown="if(event.key==='Enter'){event.preventDefault();addProxy();}">
+          </div>
+          <div class="px-quick-btns">
+            <button type="button" class="ghost" id="px-btn-detect" onclick="detectProxy()" title="自动探测 HTTP/SOCKS5 协议并查询出口 IP 归属地"><svg><use href="#i-eye"/></svg>检测并识别</button>
+            <button type="button" onclick="addProxy()"><svg><use href="#i-plus"/></svg>加入代理池</button>
+          </div>
+        </div>
+
+        <div id="px-detect-banner" class="px-detect-banner" hidden></div>
+
+        <details class="px-adv-details" id="px-format-help" ontoggle="syncProxyFormatHelp(this)">
+          <summary id="px-format-toggle">解析选项、补充说明与支持格式示例</summary>
+          <div class="px-adv-body">
+            <div class="form-grid px-adv-grid">
+              <div class="form-field"><label for="px-proto">未带协议时默认按</label><select id="px-proto" title="未带协议的地址按此协议解析；已带协议时保留原值">
+                  <option value="http">HTTP</option><option value="socks5">SOCKS5</option>
+              </select></div>
+              <div class="form-field"><label for="px-format">账密分隔格式</label><select id="px-format" aria-describedby="px-input-hint">
+                  <option value="auto">自动识别（推荐）</option>
+                  <option value="host_colon">主机:端口:用户名:密码</option>
+                  <option value="host_csv">主机,端口,用户名,密码</option>
+                  <option value="host_at">主机:端口@用户名:密码</option>
+                  <option value="auth_colon">用户名:密码:主机:端口</option>
+                  <option value="auth_at">用户名:密码@主机:端口</option>
+                  <option value="host_hash">主机:端口##用户名##密码</option>
+              </select></div>
+              <div class="form-field"><label for="px-note">补充说明（可选）</label><input id="px-note" placeholder="如：独享住宅 / 2026-12 到期 / TikTok 专用"></div>
+            </div>
+            <div class="px-fmt-hint" id="px-input-hint">
+              <span>支持粘贴格式：</span>
+              <code>主机:端口:账:密</code>
+              <code>主机,端口,账,密</code>
+              <code>主机:端口@账:密</code>
+              <code>账:密:主机:端口</code>
+              <code>账:密@主机:端口</code>
+              <code>主机:端口##账##密</code>
+              <code>http/socks5://...</code>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div id="px-batch-bar" class="px-batch-bar" hidden>
+        <span class="px-batch-count">已选 <b id="px-sel-count">0</b> 个节点</span>
+        <div class="px-batch-actions">
+          <button type="button" class="ghost sm" onclick="batchTestPoolProxies()"><svg><use href="#i-bolt"/></svg>批量测试</button>
+          <button type="button" class="ghost sm" onclick="batchAutoNameProxies()" title="将已选且未命名的节点按出口归属地自动生成备注名"><svg><use href="#i-sparkles"/></svg>按地区自动命名</button>
+          <button type="button" class="ghost sm" onclick="batchTogglePoolProxies(true)">批量启用</button>
+          <button type="button" class="ghost sm" onclick="batchTogglePoolProxies(false)">批量停用</button>
+          <button type="button" class="ghost sm danger" onclick="batchDeletePoolProxies()"><svg><use href="#i-trash"/></svg>批量删除</button>
+          <button type="button" class="ghost sm" onclick="clearProxySelection()">取消选择</button>
+        </div>
+      </div>
+
+      <div class="table-wrap mini-table">
+        <table id="proxy-table" aria-label="代理池列表">
+          <thead>
+            <tr>
+              <th style="width:36px"><input type="checkbox" id="px-check-all" onchange="toggleSelectAllProxies(this.checked)" aria-label="全选当前显示代理"></th>
+              <th>代理节点</th>
+              <th>归属地 / 出口网络</th>
+              <th>关联账号</th>
+              <th style="text-align:right">操作</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section data-panel="tiktok-tools" class="tk-only">
+    <div class="platform-callout" role="note">
+      <svg aria-hidden="true"><use href="#i-info"/></svg>
+      <div><b>TikTok 用户互动工具</b><p>这里处理站外用户搜索和主动互动；本账号自己的作品、数据和账号维护请到左侧「本账号管理」。所有写操作仍进入统一任务队列和风控审计。</p></div>
+    </div>
+    <div class="card" data-section="tiktok-actions">
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-user"/></svg></span>
+        <h2>TikTok 用户搜索与互动 <span class="sub">搜索用户后关注 / 取关 / 私信</span></h2>
+      </div>
+      <div class="stack">
+        <div class="form-grid tk-search-grid">
+          <div class="form-field"><label for="tk-account">执行账号</label><select id="tk-account"></select></div>
+          <div class="form-field"><label for="tk-user-query">用户关键词</label><input id="tk-user-query" type="search" placeholder="昵称或 @unique_id" onkeydown="if(event.key==='Enter'){event.preventDefault();searchTikTokUsers()}"></div>
+          <div class="form-field"><label for="tk-user-limit">结果上限</label><input id="tk-user-limit" type="number" min="1" max="100" value="30"></div>
+          <div class="form-field"><label>执行方式</label><label class="check-row"><input id="tk-action-run-now" type="checkbox"><span>立即打开浏览器执行</span></label></div>
+        </div>
+        <div class="form-actions"><span class="status-text" id="tk-user-status" role="status" aria-live="polite"></span><button type="button" onclick="searchTikTokUsers()"><svg><use href="#i-search"/></svg>搜索用户</button></div>
+        <div class="table-wrap"><table aria-label="TikTok 用户搜索结果"><thead><tr><th>用户</th><th>账号标识</th><th>数据</th><th>简介</th><th style="text-align:right">操作</th></tr></thead><tbody id="tk-user-results"></tbody></table></div>
+        <div class="form-note"><svg aria-hidden="true"><use href="#i-info"/></svg><span>用于查找其他 TikTok 用户并创建关注、取关或私信任务，不是本账号资料页。</span></div>
+      </div>
+    </div>
+
+    <div class="card" data-section="tiktok-comment">
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-msg"/></svg></span>
+        <h2>TikTok 手动评论任务 <span class="sub">指定作品创建评论或回复任务</span></h2>
+      </div>
+      <div class="stack">
+        <div class="form-grid cols-auto">
+          <div class="form-field"><label for="tk-comment-account">执行账号</label><select id="tk-comment-account"></select></div>
+          <div class="form-field"><label for="tk-aweme-id">作品链接 / ID</label><input id="tk-aweme-id" placeholder="https://www.tiktok.com/@user/video/... 或 video id"></div>
+          <div class="form-field"><label for="tk-author-id">作者 @username <span class="field-scope">仅填 ID 时必填</span></label><input id="tk-author-id" placeholder="例如 creator_name"></div>
+          <div class="form-field"><label for="tk-target-comment-id">目标评论 ID <span class="field-scope">回复时填写</span></label><input id="tk-target-comment-id" placeholder="顶层评论可留空"></div>
+          <div class="form-field"><label for="tk-target-nick">目标昵称 <span class="field-scope">可选</span></label><input id="tk-target-nick" placeholder="用于任务记录"></div>
+        </div>
+        <div class="form-field"><label for="tk-comment-content">评论内容</label><textarea id="tk-comment-content" rows="3" placeholder="输入要发布的评论或回复"></textarea></div>
+        <div class="form-field"><label for="tk-target-text">目标评论原文 <span class="field-scope">回复任务必填，用于在页面定位回复区</span></label><textarea id="tk-target-text" rows="2" placeholder="顶层评论可留空"></textarea></div>
+        <div class="form-actions"><label class="check-row"><input id="tk-comment-run-now" type="checkbox"><span>立即执行</span></label><span class="actions-spacer"></span><button type="button" onclick="createTikTokCommentTask()"><svg><use href="#i-send"/></svg>创建评论任务</button></div>
+        <div class="form-note"><svg aria-hidden="true"><use href="#i-info"/></svg><span>这是主动写入工具，因此与账号资料分开；任务结果在「任务队列」查看。</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section data-panel="youtube-tools" class="yt-only">
+    <div class="platform-callout" role="note">
+      <svg aria-hidden="true"><use href="#i-info"/></svg>
+      <div><b>YouTube 互动与观看养号工具</b><p>在账号独立隔离浏览器中执行视频/评论互动、按真实播放进度观看、关键词搜索浏览养号、筛选发现与品牌频道切换；所有写操作均受统一风控节流与审计记录保护，绝不自动绕过 Google 验证。</p></div>
+    </div>
+
+    <div class="card" data-section="yt-interact">
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-heart-up"/></svg></span>
+        <h2>YouTube 主动互动 <span class="sub">点赞 / 点踩 / 订阅 / 评论回复 / 批量赞评论 / 修改频道名</span></h2>
+      </div>
+      <div class="stack">
+        <div class="form-grid cols-auto">
+          <div class="form-field"><label for="yt-act-account">执行账号</label><select id="yt-act-account"></select></div>
+          <div class="form-field"><label for="yt-act-type">互动动作</label>
+            <select id="yt-act-type" onchange="syncYouTubeInteractForm()">
+              <option value="like">视频点赞 (Like)</option>
+              <option value="unlike">取消视频点赞 (Unlike)</option>
+              <option value="dislike">视频点踩 (Dislike)</option>
+              <option value="undislike">取消视频点踩 (Undislike)</option>
+              <option value="subscribe">订阅频道 (Subscribe)</option>
+              <option value="unsubscribe">取消订阅频道 (Unsubscribe)</option>
+              <option value="comment">发表视频主评论</option>
+              <option value="reply_comment">回复指定评论 (?lc= 或评论 ID)</option>
+              <option value="like_comment">点赞单条高亮评论 (?lc=)</option>
+              <option value="unlike_comment">取消单条评论点赞</option>
+              <option value="like_video_comments">批量点赞视频评论区</option>
+              <option value="change_profile_name">修改频道展示名称 (Studio)</option>
+            </select>
+          </div>
+          <div class="form-field"><label for="yt-act-channel">品牌频道名称 <span class="field-scope">可选，多频道自动切换</span></label><input id="yt-act-channel" placeholder="留空使用当前默认频道"></div>
+        </div>
+        <div class="form-field" id="yt-act-target-row">
+          <label for="yt-act-target" id="yt-act-target-label">目标链接或 ID</label>
+          <input id="yt-act-target" placeholder="https://www.youtube.com/watch?v=...、youtu.be/...、/shorts/... 或 11 位视频 ID">
+        </div>
+        <div class="form-grid cols-auto hidden" id="yt-act-cid-row">
+          <div class="form-field"><label for="yt-act-cid">目标评论 ID <span class="field-scope">链接已含 ?lc= 时可留空</span></label><input id="yt-act-cid" placeholder="例如 Ugzx..."></div>
+        </div>
+        <div class="form-field hidden" id="yt-act-comment-row">
+          <label for="yt-act-comment">评论 / 回复内容</label>
+          <textarea id="yt-act-comment" rows="3" placeholder="输入最终要发布的评论或回复文案（不支持未展开的 {a|b} 模板）"></textarea>
+        </div>
+        <div class="form-grid cols-auto hidden" id="yt-act-batch-row">
+          <div class="form-field"><label for="yt-act-like-count">点赞条数 (1–20)</label><input id="yt-act-like-count" type="number" min="1" max="20" value="3"></div>
+          <div class="form-field"><label>挑选方式</label><label class="check-row"><input id="yt-act-random" type="checkbox"><span>在已加载评论中随机挑选点赞</span></label></div>
+        </div>
+        <div class="form-field hidden" id="yt-act-name-row">
+          <label for="yt-act-new-name">新的频道展示名称</label>
+          <input id="yt-act-new-name" maxlength="60" placeholder="输入新的 YouTube 频道名称">
+        </div>
+        <div class="form-actions">
+          <span class="status-text" id="yt-act-status" role="status" aria-live="polite"></span>
+          <button type="button" onclick="runYouTubeInteract()"><svg><use href="#i-send"/></svg>打开浏览器执行互动</button>
+        </div>
+        <div class="form-note"><svg aria-hidden="true"><use href="#i-info"/></svg><span>写操作会打开该账号独立的可见浏览器窗口按拟人节奏执行，并在操作完成后记录到风控审计与任务记录。</span></div>
+      </div>
+    </div>
+
+    <div class="card" data-section="yt-watch">
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-play"/></svg></span>
+        <h2>真实观看视频 <span class="sub">按真实播放器进度观看、自动跳过广告并联动赞 / 订 / 评</span></h2>
+      </div>
+      <div class="stack">
+        <div class="form-grid cols-auto">
+          <div class="form-field"><label for="yt-watch-account">执行账号</label><select id="yt-watch-account"></select></div>
+          <div class="form-field"><label for="yt-watch-channel">品牌频道名称 <span class="field-scope">可选</span></label><input id="yt-watch-channel" placeholder="留空使用当前默认频道"></div>
+          <div class="form-field"><label for="yt-watch-mode">观看时长方式</label>
+            <select id="yt-watch-mode" onchange="syncYouTubeWatchForm()">
+              <option value="seconds">按固定时长（秒）</option>
+              <option value="percentage">按视频总时长百分比</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="yt-watch-url">目标视频 / Shorts 链接或 11 位 ID</label>
+          <input id="yt-watch-url" placeholder="https://www.youtube.com/watch?v=... 或 https://www.youtube.com/shorts/...">
+        </div>
+        <div class="form-grid cols-auto">
+          <div class="form-field" id="yt-watch-sec-row"><label for="yt-watch-seconds">观看秒数 (5–600)</label><input id="yt-watch-seconds" type="number" min="5" max="600" value="35"></div>
+          <div class="form-field hidden" id="yt-watch-pct-row"><label for="yt-watch-pct">目标完播比例 % (5–100)</label><input id="yt-watch-pct" type="number" min="5" max="100" value="50"></div>
+          <div class="form-field hidden" id="yt-watch-limit-row"><label for="yt-watch-pct-limit">单次最长上限秒数 (10–600)</label><input id="yt-watch-pct-limit" type="number" min="10" max="600" value="120"></div>
+        </div>
+        <div class="row" style="flex-wrap:wrap;gap:14px">
+          <label class="check-row"><input id="yt-watch-skip-ads" type="checkbox" checked><span>自动跳过前贴/插播广告</span></label>
+          <label class="check-row"><input id="yt-watch-like" type="checkbox"><span>观看中途随机点赞视频</span></label>
+          <label class="check-row"><input id="yt-watch-sub" type="checkbox"><span>观看中途随机订阅频道</span></label>
+        </div>
+        <div class="form-field">
+          <label for="yt-watch-comment">完播后追加评论 <span class="field-scope">可选，留空不评论</span></label>
+          <textarea id="yt-watch-comment" rows="2" placeholder="观看完成后顺手发表一条评论（留空跳过）"></textarea>
+        </div>
+        <div class="form-actions">
+          <span class="status-text" id="yt-watch-status" role="status" aria-live="polite"></span>
+          <button type="button" onclick="runYouTubeWatch()"><svg><use href="#i-play"/></svg>开始真实观看</button>
+        </div>
+        <div id="yt-watch-result" class="hidden"></div>
+      </div>
+    </div>
+
+    <div class="card" data-section="yt-warmup">
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-sparkles"/></svg></span>
+        <h2>关键词搜索养号 <span class="sub">模拟正常用户搜索、滚动浏览、随机观看与概率点赞</span></h2>
+      </div>
+      <div class="stack">
+        <div class="form-grid cols-auto">
+          <div class="form-field"><label for="yt-warmup-account">执行账号</label><select id="yt-warmup-account"></select></div>
+          <div class="form-field"><label for="yt-warmup-keyword">养号兴趣关键词</label><input id="yt-warmup-keyword" placeholder="例如 tech review、lofi music、编程教程" onkeydown="if(event.key==='Enter'){event.preventDefault();runYouTubeWarmup()}"></div>
+          <div class="form-field"><label for="yt-warmup-count">随机观看视频数 (1–8)</label><input id="yt-warmup-count" type="number" min="1" max="8" value="2"></div>
+          <div class="form-field"><label for="yt-warmup-sec">单条基准观看秒数 (5–180)</label><input id="yt-warmup-sec" type="number" min="5" max="180" value="20"></div>
+          <div class="form-field"><label for="yt-warmup-prob">点赞概率 % (0–100)</label><input id="yt-warmup-prob" type="number" min="0" max="100" value="50"></div>
+        </div>
+        <div class="form-actions">
+          <span class="status-text" id="yt-warmup-status" role="status" aria-live="polite"></span>
+          <button type="button" onclick="runYouTubeWarmup()"><svg><use href="#i-sparkles"/></svg>启动养号浏览</button>
+        </div>
+        <div class="table-wrap"><table aria-label="YouTube 养号观看记录"><thead><tr><th>已观看视频链接</th><th>观看时长</th><th>点赞状态</th></tr></thead><tbody id="yt-warmup-results"></tbody></table></div>
+        <div class="form-note"><svg aria-hidden="true"><use href="#i-info"/></svg><span>系统会打开可见浏览器进入首页、搜索关键词、拟人滚动列表并随机挑选视频播放（自动跳过广告），实际单条时长会在基准秒数附近随机浮动。</span></div>
+      </div>
+    </div>
+
+    <div class="card" data-section="yt-discover">
+      <div class="card-head">
+        <span class="card-ic"><svg><use href="#i-search"/></svg></span>
+        <h2>筛选发现与多频道管理 <span class="sub">带条件搜索视频/频道并一键联动互动，或同步品牌频道列表</span></h2>
+      </div>
+      <div class="stack">
+        <div class="form-grid cols-auto">
+          <div class="form-field"><label for="yt-search-account">执行账号</label><select id="yt-search-account"></select></div>
+          <div class="form-field"><label for="yt-search-query">搜索关键词</label><input id="yt-search-query" type="search" placeholder="输入主题词、频道名或 #标签" onkeydown="if(event.key==='Enter'){event.preventDefault();searchYouTubeTools()}"></div>
+          <div class="form-field"><label for="yt-search-scope">搜索范围</label>
+            <select id="yt-search-scope" onchange="syncYouTubeSearchForm()">
+              <option value="videos">视频 / Shorts</option>
+              <option value="channels">频道</option>
+            </select>
+          </div>
+          <div class="form-field" id="yt-search-date-row"><label for="yt-search-date">上传时间</label>
+            <select id="yt-search-date">
+              <option value="">不限</option>
+              <option value="hour">1 小时内</option>
+              <option value="today">今天</option>
+              <option value="week">本周</option>
+              <option value="month">本月</option>
+              <option value="year">今年</option>
+            </select>
+          </div>
+          <div class="form-field" id="yt-search-dur-row"><label for="yt-search-dur">视频时长</label>
+            <select id="yt-search-dur">
+              <option value="">不限</option>
+              <option value="short">短（&lt; 4 分钟）</option>
+              <option value="medium">中（4–20 分钟）</option>
+              <option value="long">长（&gt; 20 分钟）</option>
+            </select>
+          </div>
+          <div class="form-field" id="yt-search-sort-row"><label for="yt-search-sort">排序方式</label>
+            <select id="yt-search-sort">
+              <option value="">综合相关</option>
+              <option value="date">最新发布</option>
+              <option value="views">播放最多</option>
+              <option value="rating">评分最高</option>
+            </select>
+          </div>
+          <div class="form-field"><label for="yt-search-limit">结果上限</label><input id="yt-search-limit" type="number" min="1" max="120" value="20"></div>
+        </div>
+        <div class="form-actions">
+          <span class="status-text" id="yt-search-status" role="status" aria-live="polite"></span>
+          <button type="button" class="ghost" onclick="syncYouTubeManagedChannels()"><svg><use href="#i-refresh"/></svg>同步账号下多频道</button>
+          <button type="button" onclick="searchYouTubeTools()"><svg><use href="#i-search"/></svg>搜索</button>
+        </div>
+        <div class="table-wrap"><table aria-label="YouTube 搜索结果"><thead><tr><th>标题 / 频道</th><th>创作者 / 标识</th><th>数据</th><th style="text-align:right">快捷操作</th></tr></thead><tbody id="yt-search-results"></tbody></table></div>
+        <div class="table-wrap"><table aria-label="当前账号可管理频道"><thead><tr><th>频道名称</th><th>Handle / 频道 ID</th><th>订阅数</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody id="yt-channel-results"></tbody></table></div>
+      </div>
+    </div>
+  </section>
+

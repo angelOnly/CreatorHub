@@ -1,0 +1,40 @@
+.research-report {
+  --report-border: var(--border, var(--line-soft, #dfe7e4));
+  --report-surface: var(--bg, #f1f5f4);
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.research-report :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.35em 0 .55em;
+  line-height: 1.35;
+}
+.research-report h1 { font-size: clamp(21px, 4vw, 27px); }
+.research-report h2 { font-size: 19px; }
+.research-report h3 { font-size: 16px; }
+.research-report > :first-child { margin-top: 0; }
+.research-report > :last-child { margin-bottom: 0; }
+.research-report :is(p, ul, ol, pre, blockquote) { margin: .7em 0; }
+.research-report :is(p, li) { white-space: pre-line; }
+.research-report :is(ul, ol) { padding-inline-start: 1.6em; }
+.research-report li + li { margin-top: .25em; }
+.research-report hr { border: 0; border-top: 1px solid var(--report-border); margin: 1.4em 0; }
+.research-report blockquote { border-inline-start: 3px solid var(--report-border); padding-inline-start: 1em; }
+
+.research-report .research-table-scroll {
+  max-width: 100%;
+  margin: .9em 0 1.2em;
+  overflow-x: auto;
+  border: 1px solid var(--report-border);
+  border-radius: 10px;
+}
+.research-report table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.research-report :is(th, td) { padding: 9px 12px; vertical-align: top; text-align: start; }
+.research-report th { min-width: 8rem; background: var(--report-surface); }
+.research-report th:first-child { min-width: 4rem; }
+.research-report td { border-top: 1px solid var(--report-border); }
+.research-report :not(pre) > code { background: var(--report-surface); border-radius: 4px; padding: .1em .25em; }
+.research-report pre { padding: 10px 12px; background: var(--report-surface); border-radius: 8px; }
+.research-report a { text-decoration: underline; text-underline-offset: 3px; }
