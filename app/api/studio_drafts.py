@@ -11,7 +11,7 @@ import shutil
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import func, text
+from sqlalchemy import case, func, text
 from sqlmodel import select
 
 from app import runtime
@@ -202,6 +202,30 @@ def _write_file(draft_id, upload, saved):
     return marker, {"name": name, "ext": ext, "bytes": size, "sha256": digest.hexdigest()}
 
 
+def _publish_history(session, rows):
+    # 以实际生成的任务为准，修改草稿或移除目标账号不抹去历史回执。
+    history = {row.id: [] for row in rows}
+    if not history:
+        return history
+    batch, task = StudioPublishBatch, PublishTask
+    pending = task.status == "pending"
+    state = case(
+        (pending & ((task.blocked_reason != "") | task.next_allowed_at.is_not(None)), "blocked"),
+        (pending & (task.scheduled_at > datetime.utcnow()), "scheduled"),
+        else_=task.status,
+    )
+    results = session.exec(
+        select(batch.draft_id, task.platform, task.publish_action, state)
+        .join(task, task.batch_id == batch.id)
+        .where(batch.draft_id.in_(history.keys()), task.archived.is_(False),
+               task.status != "draft")
+        .distinct().order_by(task.platform, state)
+    )
+    for draft_id, platform, action, status in results:
+        history[draft_id].append({"platform": platform, "publish_action": action, "status": status})
+    return history
+
+
 @router.get("/api/drafts")
 def drafts(page: int = Query(1, ge=1), page_size: int = Query(6, ge=1, le=50),
            kind: Literal["video", "article"] | None = None, q: str = Query("", max_length=120)):
@@ -214,7 +238,8 @@ def drafts(page: int = Query(1, ge=1), page_size: int = Query(6, ge=1, le=50),
         total = session.exec(select(func.count()).select_from(query.subquery())).one()
         rows = session.exec(query.order_by(StudioDraft.updated_at.desc(), StudioDraft.id)
                             .offset((page - 1) * page_size).limit(page_size)).all()
-        return {"items": [_public(row, detail=False) for row in rows],
+        history = _publish_history(session, rows)
+        return {"items": [dict(_public(row, detail=False), publish_history=history[row.id]) for row in rows],
                 "total": total, "page": page, "page_size": page_size}
 
 

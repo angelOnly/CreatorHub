@@ -9,7 +9,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app import runtime
 from app.main import create_app
-from app.services.login_view import pages
+from app.services.login_view import pages, publish_pages
 from app.studio_workers import Workspaces, serve_request
 from app.workspace_app import create_workspace_app
 
@@ -22,7 +22,7 @@ class LoginViewTest(TestCase):
         app.state.users = Mock()
         app.state.users.identify.return_value = {"id": 2}
         control = Mock()
-        control.send.side_effect = lambda sock: asyncio.create_task(serve_request(workspace, sock.dup()))
+        control.send.side_effect = lambda msg: asyncio.create_task(serve_request(workspace, msg[0].dup()))
         workers.worker = AsyncMock(return_value=control)
         page = Mock(url="https://www.douyin.com/")
         page.is_closed.return_value = False
@@ -51,6 +51,33 @@ class LoginViewTest(TestCase):
                 ws.send_json({"type": "frame"})
                 self.assertEqual(ws.receive()["type"], "websocket.close")
             account_url = url.split("?")[0] + "?account_id=7"
+            publish_url = url.split("?")[0] + "?publish_id=21"
+            publish = Mock(platform="douyin", status="pending", archived=False, blocked_reason="")
+            with patch("app.services.login_view.get_session") as session, patch.dict(publish_pages, {}), \
+                    patch.object(runtime, "engine", Mock(get_publish_stage=Mock(return_value="正在上传"))):
+                session.return_value.__enter__.return_value.get.return_value = publish
+                with self.assertRaises(WebSocketDisconnect):
+                    with client.websocket_connect(publish_url + "&account_id=7", headers=headers):
+                        pass
+                with client.websocket_connect(publish_url, headers=headers) as ws:
+                    ws.send_json({"type":"frame"})
+                    self.assertIn("排队", ws.receive_text())
+                    publish.status = "publishing"
+                    publish_pages[21] = page
+                    ws.send_json({"type":"frame"})
+                    self.assertEqual(ws.receive_bytes(), b"frame")
+                # 关窗不触碰发布页，重新连接仍能操作同一任务。
+                with client.websocket_connect(publish_url, headers=headers) as ws:
+                    ws.send_json({"type":"frame"})
+                    self.assertEqual(ws.receive_bytes(), b"frame")
+                    page.keyboard = AsyncMock()
+                    ws.send_json({"type":"key","value":"Tab"})
+                    ws.send_json({"type":"frame"})
+                    self.assertEqual(ws.receive_bytes(), b"frame")
+                    page.keyboard.press.assert_awaited_once_with("Tab")
+                    del publish_pages[21]
+                    ws.send_json({"type":"frame"})
+                    self.assertEqual(ws.receive()["type"], "websocket.close")
             lease = Mock(platform="douyin", active=True, page=page)
             with patch.dict(runtime.open_browsers, {7: lease}):
                 with self.assertRaises(WebSocketDisconnect):

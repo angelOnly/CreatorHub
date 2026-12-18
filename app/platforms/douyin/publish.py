@@ -580,6 +580,7 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
                          headed: bool = True, timeout_seconds: int = 300,
                          on_submit: Callable[[], object | Awaitable[object]] | None = None,
                          on_stage: Callable[[str], object | Awaitable[object]] | None = None,
+                         on_page: Callable[[object], None] | None = None,
                          ) -> Tuple[bool, str, str]:
     """发布一条抖音作品（支持自定义视频封面与暂存草稿箱）。返回 (ok, result_url, error)。
     storage_state_json 仅用于校验(实际登录态在该账号持久 profile 里)。
@@ -591,6 +592,7 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
     # 抖音正文 = 简介 + 话题(话题写进正文,发布时自动识别 #)
     body = ((desc or "") + ("\n" + " ".join(f"#{t}" for t in tags) if tags else "")).strip()[:2000]
 
+    await _notify_stage(on_stage, "正在启动抖音发布浏览器…")
     ctx = await mgr.open_headed(identity)
     page = await ctx.new_page()
 
@@ -686,13 +688,16 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
     ok, result_url, error = False, "", ""
     try:
         url = IMAGE_URL if media_type == "images" else UPLOAD_URL
+        await _notify_stage(on_stage, "正在打开抖音发布页…")
+        if on_page:
+            on_page(page)
         _log(f"打开发布页 {url} (media_type={media_type}, files={len(files)})")
         await page.goto(url, wait_until="domcontentloaded", timeout=40000)
         await human_wait(page, 3000)
         if "passport" in page.url or "/login" in page.url:
             await _dump(page, "loggedout")
             return False, "", "logged_out:抖音创作平台未登录,请先在账号页点「创作者登录」"
-        await _notify_stage(on_stage, "正在打开发布页并上传媒体…")
+        await _notify_stage(on_stage, "正在上传媒体…")
         if media_type == "images":
             await _click_first(page, _TAB_IMAGE, timeout=2000)
             await human_wait(page, 1200)
@@ -704,7 +709,7 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
             return False, "", f"上传文件失败(未找到文件输入框?): {e!r}"
 
         # 等表单编辑器挂载后先关闭引导气泡并填表，再确认上传进度条完成
-        await _notify_stage(on_stage, "正在等待编辑表单加载…")
+        await _notify_stage(on_stage, "已选择文件，正在等待上传和编辑表单加载…")
         edit_timeout = 120000 if media_type == "video" else 45000
         if not await _wait_editor(page, edit_timeout):
             await _dump(page, "noeditor")

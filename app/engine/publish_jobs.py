@@ -300,20 +300,26 @@ class PublishJobMixin:
             )
 
     def nudge_publish_queue(self) -> None:
-        """账号手动窗口释放后尽快唤醒待发队列，避免干等下一轮轮询。"""
-        if not getattr(self, "_running", False):
+        """提交接口可能在线程池执行，始终唤醒引擎所属循环。"""
+        worker = self._publish_worker_task
+        if not self._running or not worker or worker.done():
             return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        if not loop.is_closed():
-            loop.create_task(self._process_publish())
+        worker.get_loop().call_soon_threadsafe(self._publish_wakeup.set)
+
+    async def _publish_loop(self):
+        # 一次只消费一轮。执行期间收到的新提交保留唤醒信号，定时任务独立检查。
+        while self._running:
+            self._publish_wakeup.clear()
+            try:
+                await self._process_publish()
+            except Exception:
+                log.exception("发布队列检查失败，下轮继续")
+            try:
+                await asyncio.wait_for(self._publish_wakeup.wait(), 15)
+            except asyncio.TimeoutError:
+                pass
 
     async def _process_publish(self):
-        worker = getattr(self, "_publish_worker_task", None)
-        if worker is not None and not worker.done():
-            return
         due: list[tuple[int, int | None]] = []
         now = datetime.utcnow()
         with get_session() as s:
@@ -334,29 +340,32 @@ class PublishJobMixin:
         if not due:
             return
         ordered_ids = [tid for tid, _ in _round_robin_by_account(due)]
-        task = asyncio.create_task(self._drain_due_publishes(ordered_ids))
-        self._publish_worker_task = task
-
-        def _done(completed: asyncio.Task) -> None:
-            if getattr(self, "_publish_worker_task", None) is completed:
-                self._publish_worker_task = None
-            try:
-                completed.exception()
-            except (asyncio.CancelledError, Exception):
-                pass
-
-        task.add_done_callback(_done)
-
-    async def _drain_due_publishes(self, due_ids: list[int]) -> None:
-        for tid in due_ids:
+        for tid in ordered_ids:
             if not getattr(self, "_running", True):
                 break
             try:
-                await self.publish_task(tid, scheduled=True)
+                result = await self.publish_task(tid, scheduled=True)
+                if result.get("blocked_by") in {"account_busy", "publish_busy"}:
+                    with get_session() as s:
+                        task = s.get(PublishTask, tid)
+                        if task and task.status == "pending" and task.blocked_reason != result["error"]:
+                            task.blocked_reason = result["error"]
+                            s.commit()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.exception("后台调度发布任务 #%s 异常", tid)
+                # 适配器之外异常退出也必须结束执行态，避免重试可能已提交的任务。
+                with get_session() as s:
+                    task = s.get(PublishTask, tid)
+                    if task and task.status in {"pending", "publishing"}:
+                        if task.status == "publishing":
+                            task.status = "uncertain"
+                            task.error = "发布执行中断，请先到平台核对，系统不会自动重发"
+                        else:
+                            task.status = "failed"
+                            task.error = "发布准备失败，请检查账号与服务日志"
+                        s.commit()
 
     async def publish_task(
         self,
@@ -566,10 +575,7 @@ class PublishJobMixin:
                                 signal=decision.signal)
                 s.add(t); s.commit()
                 return {"ok": False, "error": pause_error}
-            if not self._in_active_window(t.account_id):
-                self._defer_row(t, "当前处于非活跃时段，发布任务已保留在队列")
-                s.add(t); s.commit()
-                return {"ok": False, "error": t.error}
+            # 由风控统一计算非活跃时段的恢复时间并写入任务。
             decision = self.risk.preflight(t.account_id, OperationKind.PUBLISH)
             if not decision.allowed:
                 self._defer_row(t, decision.reason, decision.next_allowed_at,
@@ -699,12 +705,20 @@ class PublishJobMixin:
                     task_id, False, "",
                     "该账号未完成抖音「创作者登录」,请先在账号页点「创作者登录」",
                     platform="douyin")
-            return await self._run_browser_publish(
-                task_id, "douyin", publish_douyin,
-                self.browser, identity, state, media_type, title, desc, files,
-                topics=topics, visibility=visibility,
-                allow_save=allow_save, cover_path=cover_path,
-                save_as_draft=save_to_platform_draft, headed=True)
+            from app.services.login_view import publish_pages
+
+            def show_page(page):
+                publish_pages[task_id] = page
+
+            try:
+                return await self._run_browser_publish(
+                    task_id, "douyin", publish_douyin,
+                    self.browser, identity, state, media_type, title, desc, files,
+                    topics=topics, visibility=visibility, on_page=show_page,
+                    allow_save=allow_save, cover_path=cover_path,
+                    save_as_draft=save_to_platform_draft, headed=True)
+            finally:
+                publish_pages.pop(task_id, None)
 
         if platform == "tiktok":
             if not state:

@@ -62,24 +62,30 @@ export function useResource(url, refresh = 0, polling = 0) {
   }
   useEffect(() => {
     if (!url) return;
-    const control = new AbortController();
-    let pending = false;
+    let control, retry, disposed = false;
     async function load() {
-      if (pending) return;
-      pending = true;
+      if (control || disposed) return;
+      control = new AbortController();
       const startedAt = revision.current;
+      const timer = setTimeout(()=>control.abort(),12000);
       try {
         const data = await api(url, {signal: control.signal});
-        if (!control.signal.aborted && startedAt === revision.current) setState({url, data, error: ""});
+        if (!disposed && startedAt === revision.current) setState({url, data, error: ""});
       } catch (error) {
-        if (!control.signal.aborted && startedAt === revision.current) setState(previous => ({
-          url, data: previous.url === url ? previous.data : null, error: error.message,
+        if (disposed || startedAt !== revision.current) return;
+        const timeout = control.signal.aborted;
+        const offline = timeout || error instanceof TypeError || error.status >= 500;
+        // 只重查读取请求，保留上次成功的画面，写操作由用户确认。
+        if (offline && !polling) retry = setTimeout(load, 4000);
+        setState(previous => ({
+          url, data: previous.url === url ? previous.data : null,
+          error: offline ? (timeout ? "读取超时" : "暂时无法连接工作台") + "，数据可能未更新，正在自动重试。" : error.message,
         }));
-      } finally { pending = false; }
+      } finally { clearTimeout(timer); control = null; }
     }
     load();
     const timer = polling ? setInterval(load, polling) : null;
-    return () => { control.abort(); clearInterval(timer); };
+    return () => { disposed = true; control?.abort(); clearInterval(timer); clearTimeout(retry); };
   }, [url, refresh, polling]);
   return state.url === url ? {...state, replace} : {data: null, error: "", replace};
 }

@@ -226,13 +226,16 @@ PATH="/Users/jiang/Downloads/ifeng/AutoPublish/.tools/node/bin:$PATH" npm run bu
 3. 该服务选择平台的浏览器登录实现；用户在弹出的窗口扫码并处理平台提示。页面通过 `GET /api/login/browser/poll?task_id=...` 获取进度。登录任务的临时状态保存在进程中，终态被读取后会清理；它不是持久发布任务。
 4. 成功后账号资料和登录状态按现有服务保存；账号页面通过 `app/api/accounts.py` 读取。各平台登录和创作者登录的要求不完全相同。
 
-### 发布：以抖音单账号发布为例
+### 草稿箱提交与后台发布
 
-1. 用户在「内容发布」选择已登录账号并填写素材、正文等；页面逻辑主要位于 `frontend/app/15-publish-repost.js`。多账号矩阵入口另见 `frontend/matrix/matrix-publish.jsx`。
-2. 有素材时通过 `POST /api/publish/upload` 上传到本机，再调用 `POST /api/publish`。接口检查账号、平台、登录态和内容，创建 `PublishTask`；可以选择本地草稿、立即排队或预约。任务按账号创建，不等于已经发布。
-3. 后台引擎在 `app/engine/monitor.py` 调用 `publish_jobs.py` 的 `_process_publish`，对到期的任务调用 `publish_task`。手动执行也可走 `POST /api/publish/{tid}/run-now`；同步或异步返回含义不同，应按实际请求处理。
-4. 引擎按平台分发；抖音走 `app/platforms/douyin/publish.py`，使用账号浏览器会话操作创作平台。代码对部分验证提示进入等待人工处理，并在能继续时等待结果；具体平台能力以实际实现和测试为准。
-5. 在「发布记录」「任务队列」或进度接口查看该任务；平台侧另核对作品和可见性。创建接口支持可选 `Idempotency-Key` 防止同一提交重复建任务，但它不等于平台发布操作的自动重试保证。
+1. 从「草稿箱 → 预览与发布」选账号，在 `frontend/studio/drafts.jsx` 调用 `POST /api/drafts/{draft_id}/preview`。确认后带计划摘要、版本和必填的 `Idempotency-Key` 调用同一草稿的 `POST /api/drafts/{draft_id}/publish`。`app/api/studio_drafts.py` 同一事务写入批次、逐账号任务和回执。HTTP 202 表示已入队。重复提交相同编号和内容会取回原回执。
+2. `app/studio_workers.py` 在每个工作区内将草稿读写、投稿、发布记录以及工作台依赖的账号、风控、订阅和选题列表与浏览器引擎分开到两个事件循环。每个工作区增加一个引擎线程。浏览器、账号锁、页面转发和后台调度仍在同一个循环，账号或平台阻塞时可能延迟其他浏览器操作。数据库和工作区进程仍然共用。
+3. `app/engine/monitor.py` 启动独立发布循环。提交事务完成后跨线程通知 `app/engine/publish_jobs.py`，空闲时每 15 秒检查排期。执行中收到新任务会在本轮结束后再次检查，不依赖采集巡检。已到期的任务按账号轮转，逐个执行，保留账号锁和风控。重启后继续检查排队任务，原先执行中而结果不明的任务进入待核对。
+4. 立即发布包含抖音时，点击确认会先打开本机窗口。收到回执后，`frontend/studio/loginView.js` 使用同源 WebSocket `/api/login/browser/view?publish_id=任务编号`，只显示当前工作区中 `app/platforms/douyin/publish.py` 正在操作的对应抖音页面。可按提示处理人工验证，不要重复点击发布。任务结束释放画面，多抖音账号依次显示。关窗或刷新不取消任务。定时发布开始后、误关或弹窗被拦截时，从「发布记录 → 打开抖音页面」重新连接。其他平台不提供此窗口。
+5. `GET /api/drafts` 的 `publish_history` 按历史任务汇总平台、动作和状态。历史结果与当前所选账号分开显示，已定时和已暂缓分别标记为 `scheduled` 和 `blocked`。点击卡片上的发布记录可查看本稿所有批次，网址为 `/?item=草稿编号#records`。顶部「发布记录」显示全部批次。`frontend/studio/records.jsx` 每 3 秒查询 `GET /api/publish`，支持按 `draft_id` 过滤。按批次分页展示各平台、账号、任务编号、实时步骤 `live_stage`、暂缓原因、最早恢复时间、完成时间 `done_at` 和平台回执。进度来自执行器，只在平台提供时显示百分比。
+6. 页面资源查询超过 12 秒会提示并自动重查，同一页面保留上次读到的内容。确认提交超过 20 秒没有拿到回执时，先查发布记录，在原确认窗口重试会复用提交编号。网页不自动重放写请求。发布已点击但结果不明时应去平台核对，勿新建批次重发。
+
+隔离验收使用 `tests/test_studio_workbench.py`、`tests/test_login_view.py` 和 `tests/test_workspace_login.py`。故意阻塞模拟平台线程期间，检查草稿箱、记录、下一次提交和重复提交。验证画面可重连、任务退出后停止转发、回执丢失时转待核对。NAS 仍需在授权账号上验收实际平台上传、人工验证与平台侧结果。
 
 `PublishTask.status` 使用 `draft`、`pending`、`publishing`、`done`、`failed`、`canceled`、`uncertain` 等值；等待用户验证或受限可体现为实时进度或队列展示状态，不应混同为数据库的同名持久状态。`done` 表示执行器报告成功，不保证作品已公开或审核通过；`result_url` 可能为空或指向管理页面。若为 `uncertain`，先在平台核对，避免重复发布。登录失效、平台拦截或实际完成证据不足时，以页面、任务错误和平台侧结果共同判断。
 

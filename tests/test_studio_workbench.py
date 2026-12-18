@@ -3,6 +3,9 @@ from contextlib import asynccontextmanager
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+import multiprocessing
+import threading
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -10,11 +13,14 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI, HTTPException
+from anyio.from_thread import start_blocking_portal
 import httpx
 from sqlmodel import select
 
 from app import runtime
-from app.api import contents, monitors, pages, studio_data, studio_drafts, topics
+from app.api import contents, monitors, pages, publishing, studio_data, studio_drafts, topics
+from app.config import Config
+from app.studio_workers import Workspaces, _serve_workspace
 from app.agent.providers import ModelSession, Turn
 from app.agent.research_config import seed_research_model
 from app.browser.fetcher import exact_douyin_user
@@ -76,6 +82,7 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
         app = FastAPI()
         app.include_router(pages.router)
         app.include_router(studio_drafts.router)
+        app.include_router(publishing.router)
         app.include_router(studio_data.router)
         app.include_router(contents.router)
         app.include_router(monitors.router)
@@ -417,6 +424,79 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
         self.assertEqual(detail["media_status"], "ready")
         self.assertEqual(detail["local_video"], f"/api/contents/{content_id}/local-media")
 
+    async def test_workbench_stays_responsive_during_blocking_publish(self):
+        account = self.add_accounts()[0]
+        payload = {"request_id":"blocking-fixture", "content":{"type":"video", "title":"后台发布",
+                   "media":[{"filename":"clip.mp4"}]}, "targets":[{"account_id":account, "platform":"douyin"}]}
+        draft = (await self.client.post("/api/inbox", data={"manifest":json.dumps(payload)},
+                    files={"files":("clip.mp4", b"video-fixture","video/mp4")})).json()["id"]
+        base = "/api/drafts/" + draft
+        args = {"version":(await self.client.get(base)).json()["version"]}
+        args["plan_hash"] = (await self.client.post(base + "/preview", json=args)).json()["plan_hash"]
+        started, release, second = threading.Event(), threading.Event(), threading.Event()
+        calls = []
+
+        async def publisher(*_, on_stage, on_submit, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                on_stage("正在上传视频（65%）")
+                started.set()
+                release.wait(8)  # 故意阻塞整个引擎线程，不能靠协程让出执行权通过测试。
+                on_submit()
+                raise TimeoutError("模拟提交后丢失回执")
+            second.set()
+            return True, "https://www.douyin.com/video/123", ""
+
+        cfg = Config(db_path=self.db_path)
+        cfg.engine.media_dir = self.directory.name
+        cfg.risk_control.enabled = False
+        engine = MonitorEngine(cfg, SimpleNamespace(lock_for=lambda key: asyncio.Lock()))
+        workers = Workspaces(self.directory.name)
+        parent, child = multiprocessing.Pipe()
+        workers.worker = AsyncMock(return_value=parent)
+        app = FastAPI()
+        app.include_router(studio_drafts.router)
+        app.include_router(publishing.router)
+        transport = httpx.ASGITransport(app=partial(workers.dispatch,1))
+        with start_blocking_portal() as background, patch.object(runtime,"engine",engine), \
+                patch.object(engine,"_loop",new=AsyncMock()), \
+                patch("app.engine.publish_jobs.publish_douyin",new=publisher):
+            loop = background.call(asyncio.get_running_loop)
+            background.call(engine.start)
+            worker = asyncio.create_task(_serve_workspace(child,app,loop))
+            try:
+                self.assertTrue(await asyncio.to_thread(parent.recv))
+                async with httpx.AsyncClient(transport=transport,base_url="http://127.0.0.1:18766") as client:
+                    async def submit(key):
+                        result = await asyncio.wait_for(client.post(base+"/publish",json=args,
+                            headers={"Idempotency-Key":key}),2)
+                        self.assertEqual(result.status_code,202,result.text)
+                        return result.json()
+                    await submit("blocking-first-submit")
+                    self.assertTrue(await asyncio.to_thread(started.wait,2))
+                    records = "/api/publish?draft_id=" + draft
+                    tasks, shelf = await asyncio.wait_for(asyncio.gather(client.get(records),client.get("/api/drafts")),2)
+                    self.assertEqual(tasks.json()[0]["live_stage"],"正在上传视频（65%）")
+                    self.assertEqual(shelf.json()["items"][0]["publish_history"][0]["status"],"publishing")
+                    self.assertTrue((await submit("blocking-first-submit"))["replayed"])
+                    await submit("blocking-second-submit")
+                    release.set()
+                    self.assertTrue(await asyncio.to_thread(second.wait,2))
+                    for _ in range(30):
+                        rows = (await client.get(records)).json()
+                        if rows[0]["status"] == "done":
+                            break
+                        await asyncio.sleep(.05)
+                    self.assertEqual([row["status"] for row in rows],["done","uncertain"])
+                    self.assertEqual(len(calls),2)
+            finally:
+                release.set()
+                parent.send(None)
+                await worker
+                parent.close()
+                child.close()
+                background.call(engine.stop)
+
     async def test_default_shell_and_real_batch_from_one_video(self):
         response = await self.client.get("/")
         self.assertEqual(response.status_code, 200)
@@ -454,15 +534,20 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
         self.assertEqual(sent.json()["tasks"][1]["title"],"第二号专用标题")
         replay = await self.client.post(base + "/publish", json=args, headers=headers)
         self.assertTrue(replay.json()["replayed"])
+        history = (await self.client.get("/api/drafts")).json()["items"][0]["publish_history"]
+        self.assertEqual({(row["platform"],row["status"]) for row in history},
+                         {("douyin","scheduled"),("shipinhao","scheduled")})
         with get_session() as session:
             self.assertEqual(len(session.exec(select(PublishTask)).all()), 3)
 
         copy = (await self.client.post(base + "/copy")).json()
         self.assertNotEqual(copy["id"], draft_id)
+        self.assertEqual((await self.client.get("/api/publish?draft_id=" + copy["id"])).json(), [])
         self.assertEqual(copy["overrides"][str(ids[1])]["title"], "第二号专用标题")
         removed = await self.client.post("/api/drafts/batch-delete", json={"ids":[draft_id]})
         self.assertEqual(removed.json()["deleted"], 1)
         self.assertEqual((await self.client.get(base)).status_code, 404)
+        self.assertEqual(len((await self.client.get("/api/publish?draft_id=" + draft_id)).json()),3)
         asset = copy["assets"][copy["content"]["media"]]
         self.assertEqual((await self.client.get(asset["url"])).content, b"video-fixture")
         with get_session() as session:

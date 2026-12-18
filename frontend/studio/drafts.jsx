@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useCardActions, api, useResource, I, Action, Alert, Art, Empty, Mark, Modal, Pager, Tabs, platformName, accountName, time } from "./shared";
 import { effectiveContent, PreviewCard } from "./preview";
+import {openDouyinView} from "./loginView";
+import {DraftHistory} from "./records";
 
 const IMAGE_INPUT = ".png,.jpg,.jpeg,.webp";
 const VIDEO_INPUT = ".mp4,.webm,.mov,.m4v";
 
-export function DraftShelf({accounts, open, create, help}) {
+export function DraftShelf({accounts, open, records, create, help}) {
   const [kind,setKind] = useState("");
   const [query,setQuery] = useState("");
   const [page,setPage] = useState(1);
@@ -40,8 +42,9 @@ export function DraftShelf({accounts, open, create, help}) {
           <div className="badges"><span className={"tag " + (row.origin === "api" ? "violet" : "")}>{row.origin === "api" ? "接口来稿" : "本地草稿"}</span>
             <small>{time(row.updated_at)}{row.topic_id ? " · 选题 #" + row.topic_id : ""}</small></div>
           <h2>{row.title || "未命名草稿"}</h2>
+          <DraftHistory history={row.publish_history} open={()=>records(row.id)} disabled={actions.managing}/>
           <div className="bottomLine"><div className="stackMarks">
-            {platforms.map(p => <Mark platform={p} key={p}/>)}<span>{row.targets.length} 个账号</span>
+            {platforms.map(p => <Mark platform={p} key={p}/>)}<span>已选 {row.targets.length} 个账号</span>
           </div><Action className="goEdit" disabled={actions.managing} icon="eye" onClick={() => open(row.id)}>预览与发布</Action></div>
         </div>
       </article>;
@@ -136,7 +139,9 @@ function Confirmation({plan, timeValue, close, changeTime, reload, send, waiting
         </div>
       </div>)}</div>}
       <Alert error={error}/>
-      {plan?.ready && <small>提交后可在发布记录查看每个账号的执行结果。</small>}
+      {plan?.ready && <small>任务在后台执行，可在发布记录查看每个账号的进度。
+        {plan.targets.some(row=>row.platform==="douyin") && (timeValue === null ?
+          "将打开抖音发布窗口，关闭窗口不会取消任务。" : "到时可从发布记录打开抖音窗口处理验证。")}</small>}
       <div className="toolbar"><Action className="primary" icon="send" disabled={!plan?.ready || waiting} onClick={send}>
         {waiting ? "正在处理…" : "确认提交"}</Action><Action disabled={waiting} onClick={close}>取消</Action></div>
     </div>
@@ -230,9 +235,27 @@ export function DraftEditor({initial, accounts, accountsLoaded, riskByAccount, g
     if (!submission.current || !plan?.ready) return;
     execute(async () => {
       const {body,key}=submission.current;
-      const result = await api("/api/drafts/" + draft.id + "/publish", {method:"POST",body,
-        headers:{"Idempotency-Key":key}});
-      setConfirm(false);queued(result);
+      let popup, warning = "";
+      if (!body.scheduled_at && plan.targets.some(row=>row.platform==="douyin")) {
+        try {popup = openDouyinView({publish:true});}
+        catch {warning = "弹窗被拦截，可在下方打开抖音页面。";}
+      }
+      let result;
+      try {
+        result = await api("/api/drafts/" + draft.id + "/publish", {method:"POST",body,
+          signal:AbortSignal.timeout(20000),headers:{"Idempotency-Key":key}});
+      } catch (failure) {
+        popup?.close();
+        if (!failure.status || failure.status >= 500)
+          throw new Error("未能确认提交结果，请先查看发布记录。留在此窗口重试会沿用同一提交编号。");
+        throw failure;
+      }
+      if (popup) {
+        const ids = result.tasks.filter(row=>row.platform==="douyin").map(row=>row.id);
+        try {popup.start(ids[0], ids.slice(1));}
+        catch {popup.close(); warning = "请在下方重新打开抖音页面。";}
+      }
+      setConfirm(false);queued(result, warning);
     }, true);
   }
   function editOverride(account, replacement){

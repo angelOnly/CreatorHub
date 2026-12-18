@@ -78,6 +78,7 @@ class MonitorEngine(
         self._api_publish_sem = asyncio.Semaphore(3)  # 纯 API 发布独立并发通道
         self._publishing: set[int] = set()
         self._publish_stages: dict[int, str] = {}
+        self._publish_wakeup = asyncio.Event()
         self._publish_worker_task: Optional[asyncio.Task] = None
         self._commenting: set[int] = set()         # 正在执行的评论任务 id
         self._actioning: set[int] = set()           # 正在执行的写操作任务 id
@@ -167,6 +168,7 @@ class MonitorEngine(
     def start(self):
         if self._task is None:
             self._running = True
+            self._publish_worker_task = asyncio.create_task(self._publish_loop())
             self._task = asyncio.create_task(self._loop())
             log.info("监控引擎已启动")
 
@@ -662,7 +664,6 @@ class MonitorEngine(
                     await self._process_risk_recovery()
                     await self._check_accounts()
                     await self._check_work_health()
-                    await self._process_publish()
                     next_maintenance_at = time.monotonic() + 15
                 poll_seconds = self._monitor_poll_seconds()
             except Exception as e:

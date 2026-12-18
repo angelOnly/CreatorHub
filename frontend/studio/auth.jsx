@@ -1,5 +1,5 @@
 import React, {useEffect, useState} from "react";
-import {Action, Alert, api} from "./shared";
+import {Action, Alert, api, useResource} from "./shared";
 
 export function Credentials({kind, done}) {
   const [name,setName] = useState("");
@@ -33,10 +33,8 @@ export function Credentials({kind, done}) {
 }
 
 export function LoginGate({Studio}) {
-  const [state,setState] = useState(null);
-  const [error,setError] = useState("");
+  const {data:state,error} = useResource("/api/auth/me");
   useEffect(()=>{
-    api("/api/auth/me").then(setState).catch(err=>setError(err.message));
     const changed = e=>{if(e.key === "studio-session-change") location.reload();};
     window.addEventListener("storage", changed);
     return ()=>window.removeEventListener("storage", changed);

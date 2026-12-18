@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ResearchPanel } from "../research";
 import { DraftEditor, DraftShelf } from "./drafts";
-import { Accounts, Login, Records, Sources, Works } from "./library";
+import { Accounts, Login, Sources, Works } from "./library";
+import { Records } from "./records";
 import { StudioSettings } from "./settings";
 import {api, useResource, I, Action, Alert, Modal, Tabs} from "./shared";
 
@@ -19,6 +20,7 @@ const sectionOf = route => sections.benchmark.some(([id]) => route === id) ? "be
 function getLocation() {
   const draft = new URLSearchParams(location.search).get("item");
   const section = location.hash.slice(1);
+  if (section === "records") return {route:section, historyId:draft};
   return {draft, route:validRoutes.has(section) ? section : "drafts"};
 }
 
@@ -67,7 +69,7 @@ function Studio({user}) {
   const [help,setHelp] = useState(false);
   const [benchFilter,setBenchFilter] = useState("");
   const [ownFilter,setOwnFilter] = useState("");
-  const [notice,setNotice] = useState("");
+  const [notice,setNotice] = useState({});
   const [failure,setFailure] = useState("");
   const [creating,setCreating] = useState(false);
   const [collectionRev,setCollectionRev] = useState(0);
@@ -94,7 +96,7 @@ function Studio({user}) {
     if (collection.data?.current) setSourceRev(n=>n+1);
   },[collection.data?.current,collection.data?.status]);
   useEffect(()=>{
-    const sync=()=>setHere(getLocation());
+    const sync=()=>{setHere(getLocation()); setNotice({});};
     window.addEventListener("hashchange",sync);
     window.addEventListener("popstate",sync);
     return ()=>{
@@ -111,7 +113,7 @@ function Studio({user}) {
     else url.searchParams.delete("item");
     url.hash = route;
     if (url.href !== location.href) history.pushState(null,"",url);
-    setHere({route,draft:id}); setFailure("");
+    setHere(getLocation()); setFailure(""); setNotice({});
   }
   async function create(type) {
     if (creating) return;
@@ -144,7 +146,7 @@ function Studio({user}) {
             aria-current={parent===id && !["records","settings"].includes(here.route) ? "page" : undefined} onClick={()=>go(route)} icon={icon}>{name}</Action>)}
       </nav>
       <div className="flex rightHead">
-        <Action className="history" icon="clock" onClick={()=>go("records")}><span>发布记录</span></Action>
+        <Action className="history" icon="clock" aria-label="发布记录" onClick={()=>go("records")}><span>发布记录</span></Action>
         <details className="studio-menu"><summary id="identity" aria-label={user.name + "的工作台菜单"}>{user.name} <I name="user"/></summary>
           <div className="studio-menu-content">
             <Action onClick={event=>{event.currentTarget.closest("details").open=false;go("settings");}}>设置</Action>
@@ -154,12 +156,12 @@ function Studio({user}) {
         </details>
       </div>
     </header>
-    {notice === "用户已创建" && <p className="studio-notice" role="status">{notice}</p>}
+    {notice.message && <p className="studio-notice" role="status">{notice.message}</p>}
     {here.draft ? (detail.data ? <DraftEditor key={here.draft} initial={detail.data} accounts={accountRows}
       accountsLoaded={!!accounts.data} riskByAccount={riskByAccount}
-      goBack={()=>go("drafts")} login={()=>setLogin("douyin")} queued={receipt=>{
-        setNotice("已提交批次 " + receipt.batch_id + "，共 " + receipt.tasks.length + " 个账号");
+      goBack={()=>go("drafts")} login={()=>setLogin("douyin")} queued={(receipt,warning)=>{
         go("records");
+        setNotice({receipt,warning});
       }}/> : <main id="desk"><Alert error={detail.error}/>{detail.error ?
       <Action onClick={()=>go("drafts")}>返回草稿箱</Action> : <p role="status">正在读取草稿…</p>}</main>) :
       <main id="desk">
@@ -167,7 +169,7 @@ function Studio({user}) {
           <Tabs choices={sections[parent]} value={here.route} set={route=>go(route)}/>{right}
         </div>}
         <Alert error={failure || accounts.error || risks.error || (parent==="benchmark" ? sources.error || collection.error : "")}/>
-        {here.route==="drafts" && <DraftShelf accounts={accountRows} open={id=>go("drafts",id)} create={create} help={()=>setHelp(true)}/>}
+        {here.route==="drafts" && <DraftShelf accounts={accountRows} open={id=>go("drafts",id)} records={id=>go("records",id)} create={create} help={()=>setHelp(true)}/>}
         {here.route==="sources" && <Sources accounts={accountRows} sources={sourceRows} refresh={refreshSources}
           riskByAccount={riskByAccount} refreshRisk={refreshRisk} collection={collection.data} collect={collect}
           submittingCollection={submittingCollection}
@@ -183,12 +185,15 @@ function Studio({user}) {
         {here.route==="own-works" && <Works own accounts={accountRows} sources={sourceRows} filter={ownFilter} setFilter={setOwnFilter}/>}
         {here.route==="position" && <Profile/>}
         {here.route==="settings" && <StudioSettings dirtyChanged={markSettingsDirty}/>}
-        {here.route==="records" && <><div className="row tabBar"><h1>发布记录</h1><Action onClick={()=>go("drafts")}>返回草稿箱</Action></div>
-          {notice && <p role="status" className="studio-notice">{notice}</p>}<Records accounts={accountRows}/></>}
+        {here.route==="records" && <><div className="row tabBar"><h1>{here.historyId ? "本稿发布记录" : "发布记录"}</h1>
+          <div className="toolbar">{here.historyId && <Action onClick={()=>go("records")}>全部记录</Action>}
+            <Action onClick={()=>go("drafts")}>返回草稿箱</Action></div></div>
+          <Records key={here.historyId || "all"} draftId={here.historyId} accounts={accountRows}
+            receipt={notice.receipt} warning={notice.warning}/></>}
       </main>}
     {login && <Login platform={login} close={()=>setLogin(null)} saved={loginSaved}/>}
     {addingUser && <Modal title="添加工作台用户" close={()=>setAddingUser(false)}>
-      <Credentials kind="users" done={()=>{setAddingUser(false);setNotice("用户已创建");}}/></Modal>}
+      <Credentials kind="users" done={()=>{setAddingUser(false);setNotice({message:"用户已创建"});}}/></Modal>}
     {help && <ServiceHelp close={()=>setHelp(false)}/>}
   </>;
 }

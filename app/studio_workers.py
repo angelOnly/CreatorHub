@@ -9,6 +9,7 @@ from pathlib import Path
 import socket
 import struct
 
+from anyio.from_thread import start_blocking_portal
 from starlette.responses import JSONResponse
 
 log = logging.getLogger(__name__)
@@ -49,6 +50,42 @@ async def serve_request(app, sock):
         writer.close()
 
 
+def _studio_request(scope):
+    # 只把不操作浏览器的工作台请求分离出来。页面、账号锁和调度仍归同一引擎。
+    path = scope["path"]
+    return scope["type"] == "http" and (
+        path == "/api/drafts" or path.startswith("/api/drafts/") or path == "/api/inbox"
+        or (scope["method"] == "GET" and path in {
+            "/api/publish", "/api/accounts", "/api/risk-control/accounts", "/api/monitors", "/api/topics",
+        })
+    )
+
+
+async def _serve_workspace(control, app, engine_loop):
+    tasks = set()
+    control.send(True)
+    try:
+        while True:
+            message = await asyncio.to_thread(control.recv)
+            if message is None:
+                break
+            sock, studio = message
+            request = serve_request(app, sock)
+            if studio:
+                task = asyncio.create_task(request)
+            else:
+                # 提交到浏览器所在的循环，不等待该循环空闲才接收下一次网页请求。
+                task = asyncio.wrap_future(asyncio.run_coroutine_threadsafe(request, engine_loop))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+    except EOFError:
+        pass
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 def worker_main(control, workspace):
     if workspace is not None:
         workspace.mkdir(parents=True, exist_ok=True)
@@ -62,26 +99,10 @@ def worker_main(control, workspace):
     from app.workspace_app import create_workspace_app
     app = create_workspace_app(member=workspace is not None)
 
-    async def run():
-        tasks = set()
-        async with app.router.lifespan_context(app):
-            control.send(True)
-            try:
-                while True:
-                    sock = await asyncio.to_thread(control.recv)
-                    if sock is None:
-                        break
-                    task = asyncio.create_task(serve_request(app, sock))
-                    tasks.add(task)
-                    task.add_done_callback(tasks.discard)
-            except EOFError:
-                pass
-            finally:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
     try:
-        asyncio.run(run())
+        with start_blocking_portal() as engine:
+            with engine.wrap_async_context_manager(app.router.lifespan_context(app)):
+                asyncio.run(_serve_workspace(control, app, engine.call(asyncio.get_running_loop)))
     finally:
         control.close()
 
@@ -135,7 +156,7 @@ class Workspaces:
             control = await self.worker(uid)
             local, remote = socket.socketpair()
             try:
-                control.send(remote)
+                control.send((remote, _studio_request(scope)))
             except BaseException:
                 local.close()
                 raise

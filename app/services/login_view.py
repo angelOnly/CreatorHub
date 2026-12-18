@@ -1,4 +1,4 @@
-"""只在当前工作区内转发扫码任务的页面，不共享整个桌面。"""
+"""只转发当前工作区中的抖音登录、验证或发布页面。"""
 import asyncio
 from contextlib import suppress
 from urllib.parse import urlsplit
@@ -6,8 +6,23 @@ from urllib.parse import urlsplit
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app import runtime
+from app.db import get_session
+from app.models import PublishTask
 
 pages = {}
+publish_pages = {}
+
+
+def _publish_wait(task_id):
+    with get_session() as session:
+        task = session.get(PublishTask, task_id)
+        if not task or task.platform != "douyin" or task.archived:
+            return None
+        if task.status == "pending":
+            return task.blocked_reason or "抖音任务正在排队，开始执行后将自动显示页面…"
+        if task.status == "publishing":
+            return runtime.engine.get_publish_stage(task_id) or "正在准备抖音发布环境…"
+        return ""
 
 
 def login_origin(page):
@@ -15,11 +30,14 @@ def login_origin(page):
     return page.url.startswith("https://") and (host == "douyin.com" or host.endswith(".douyin.com"))
 
 
-async def login_view(socket: WebSocket, task_id: str = "", account_id: int | None = None):
+async def login_view(socket: WebSocket, task_id: str = "", account_id: int | None = None,
+                     publish_id: int | None = None):
     # 验证窗口只接管当前工作区已经打开的抖音账号页面，不创建新的登录任务。
     lease = runtime.open_browsers.get(account_id) if account_id else None
     task = runtime.login_tasks.get(task_id)
-    if account_id is not None:
+    if publish_id is not None:
+        allowed = not task_id and account_id is None and _publish_wait(publish_id) is not None
+    elif account_id is not None:
         allowed = not task_id and lease and lease.platform == "douyin" and lease.active
     else:
         allowed = task and task.get("platform") == "douyin" and not task.get("creator")
@@ -34,7 +52,22 @@ async def login_view(socket: WebSocket, task_id: str = "", account_id: int | Non
         while True:
             event = await asyncio.wait_for(socket.receive_json(), 20)
             kind = event["type"]
-            if lease:
+            if publish_id is not None:
+                # 排队时不启动浏览器。窗口只跟随本次执行，断开不取消任务。
+                current = publish_pages.get(publish_id)
+                if page is not None and page is not current:
+                    await socket.close()
+                    return
+                page = current
+                if not page or page.is_closed() or page.url == "about:blank":
+                    message = _publish_wait(publish_id)
+                    if not message:
+                        await socket.close()
+                        return
+                    await socket.send_text(message)
+                    continue
+                active = True
+            elif lease:
                 active = runtime.open_browsers.get(account_id) is lease and lease.active
                 page = lease.page
                 active = active and page and not page.is_closed()
@@ -63,7 +96,7 @@ async def login_view(socket: WebSocket, task_id: str = "", account_id: int | Non
                     await socket.send_text("正在等待抖音页面显示…")
                     continue
                 capture_failures = 0
-                if not login_origin(page):
+                if not login_origin(page) or (publish_id is not None and publish_pages.get(publish_id) is not page):
                     await socket.close(code=1008)
                     return
                 await socket.send_bytes(frame)

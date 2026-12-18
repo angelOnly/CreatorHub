@@ -16,7 +16,7 @@ from sqlmodel import select
 
 from app import runtime as app_runtime
 from app.db import get_session
-from app.models import DouyinAccount, PublishTask
+from app.models import DouyinAccount, PublishTask, StudioPublishBatch
 from app.platforms.bilibili import VIDEO_MANAGE_URL as BILI_MANAGE_URL
 from app.platforms.facebook import validate_facebook_publish_files
 from app.platforms.kuaishou import MANAGE_URL as KS_MANAGE_URL
@@ -351,7 +351,8 @@ def _publish_dict(t: PublishTask) -> dict:
         "wechat_options": wechat_opts if isinstance(wechat_opts, dict) else {},
         "sohu_options": sohu_opts if isinstance(sohu_opts, dict) else {},
         "qq_options": qq_opts if isinstance(qq_opts, dict) else {},
-        "error": t.error, "live_stage": app_runtime.engine.get_publish_stage(t.id) if (app_runtime.engine and hasattr(app_runtime.engine, "get_publish_stage")) else "",
+        "error": "" if t.status == "publishing" else t.error,
+        "live_stage": app_runtime.engine.get_publish_stage(t.id) if (t.status == "publishing" and app_runtime.engine and hasattr(app_runtime.engine, "get_publish_stage")) else "",
         "media_count": len(json.loads(t.media_json or "[]")),
         "source_platform": t.source_platform, "source_content_id": t.source_content_id,
         "scheduled_at": (utc_iso(t.scheduled_at) if t.scheduled_at_is_utc
@@ -361,6 +362,7 @@ def _publish_dict(t: PublishTask) -> dict:
         "blocked_reason": t.blocked_reason,
         "blocked_signal": getattr(t, "blocked_signal", "") or "",
         "created_at": utc_iso(t.created_at),
+        "done_at": utc_iso(t.done_at),
     }
 
 
@@ -410,9 +412,12 @@ async def get_sohu_publish_media(tid: int, index: int):
 
 
 @router.get("/api/publish")
-async def list_publish(platform: str | None = None):
+def list_publish(platform: str | None = None, draft_id: str | None = None):
     with get_session() as s:
         q = select(PublishTask).where(PublishTask.archived == False)  # noqa: E712
+        if draft_id:
+            q = q.join(StudioPublishBatch, StudioPublishBatch.id == PublishTask.batch_id).where(
+                StudioPublishBatch.draft_id == draft_id)
         if platform:
             q = q.where(PublishTask.platform == platform)
         rows = s.exec(q.order_by(PublishTask.id.desc())).all()

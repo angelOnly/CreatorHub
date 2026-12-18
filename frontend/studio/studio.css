@@ -209,6 +209,18 @@ header{display:grid;grid-template-columns:auto 1fr auto;gap:clamp(28px,5vw,80px)
 .summaryCol{flex:1;min-width:0}.summaryCol h3{font-size:16px;font-weight:600}
 .subtitle,.subline{color:var(--muted);font-size:13px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .subtitle{margin-top:5px}.accountLine .toolbar{gap:18px}
+.publishTools{margin:18px 0}
+.publishBatch{margin:0 0 18px;padding:0 clamp(12px,2vw,24px);border:1px solid var(--border);border-radius:16px;background:white;overflow-wrap:anywhere}
+.batchHead{padding:17px 0;border-bottom:1px solid var(--border)}
+.batchHead h2{margin-bottom:3px}
+#desk .publishBatch .listRow:last-child{border-bottom:0}
+.publishBatch .summaryCol small{font-weight:400;margin-left:6px}
+.publishBatch .toolbar{gap:12px}
+.draftHistory{justify-content:flex-start;flex-wrap:wrap;white-space:normal;text-align:left;font-size:13px;color:var(--accent)}
+#desk .publish-done,#desk .publish-saved{background:#e2f5db;color:#275632}
+#desk .publish-publishing,#desk .publish-scheduled{background:#e4efff;color:#234b80}
+#desk .publish-failed{background:#ffe1db;color:#923621}
+#desk .publish-blocked,#desk .publish-uncertain,#desk .publish-verification{background:#fff0c8;color:#795014}
 .gallery{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:stretch}
 .piece{border-radius:17px;background:white;border:1px solid var(--border);display:flex;flex-direction:column;text-align:left;align-items:stretch;justify-content:flex-start;gap:0;min-width:0;white-space:normal;box-shadow:0 2px 4px #27332006;overflow:hidden;transition:box-shadow .2s,transform .2s}
 .draftRow,.work{cursor:pointer}

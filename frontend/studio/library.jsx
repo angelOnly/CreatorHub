@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import {openLoginView} from "./loginView";
+import {openDouyinView} from "./loginView";
 import {useCardActions, api, useResource, PLATFORMS, WATCH_PLATFORMS, platformName, accountName, count, time,
   I, Action, Alert, Art, Empty, Mark, Modal, Pager} from "./shared";
 
@@ -127,7 +127,7 @@ function VerificationActions({account, onClear}) {
     <div className="toolbar">
       <Action className="outline" disabled={busy} onClick={()=>perform(async()=>{
         view.current?.close();
-        const popup = account.platform === "douyin" ? openLoginView(account.id) : null;
+        const popup = account.platform === "douyin" ? openDouyinView({accountId:account.id}) : null;
         view.current = popup;
         try {
           await api("/api/accounts/" + account.id + "/open-browser",{method:"POST"});
@@ -572,7 +572,7 @@ export function Login({platform, close, saved}) {
   async function connect() {
     setBusy(true); setError("");
     try {
-      view.current = chosen === "douyin" ? openLoginView() : null;
+      view.current = chosen === "douyin" ? openDouyinView() : null;
       const result = await api("/api/login/" + PLATFORMS[chosen][4] + "/start", {method:"POST"});
       setTask(result.task_id);
       view.current?.start(result.task_id);
@@ -582,7 +582,7 @@ export function Login({platform, close, saved}) {
   function reopen() {
     view.current?.close();
     try {
-      view.current = openLoginView();
+      view.current = openDouyinView();
       view.current.start(task);
       setError("");
     } catch (ex) { setError(ex.message); }
@@ -597,26 +597,4 @@ export function Login({platform, close, saved}) {
       {task && chosen === "douyin" && <Action onClick={reopen}>重新打开窗口</Action>}
       <Action onClick={close}>关闭</Action></div></div>
   </Modal>;
-}
-
-const PUBLISH_STATUS = {draft:"本地草稿",pending:"待执行",publishing:"发布中",uncertain:"待核对",failed:"失败",canceled:"已取消"};
-export function Records({accounts}) {
-  const {data,error} = useResource("/api/publish", 0, 4000);
-  const [page,setPage] = useState(1);
-  const rows = Array.isArray(data) ? data.filter(row => row.status !== "draft") : [];
-  return <><Alert error={error}/>
-    {rows.slice((page - 1) * 10, page * 10).map(row => <div className="listRow accountLine" key={row.id}>
-      <Mark platform={row.platform}/><div className="summaryCol"><h3>{row.title || "发布任务 #" + row.id}</h3>
-        <div className="subtitle">{accountName(accounts.find(a => a.id === row.account_id) || {id:row.account_id})}
-          {row.batch_id ? " · 批次 " + row.batch_id : ""} · {time(row.scheduled_at || row.created_at)}</div>
-        {row.error && <small>{row.error}</small>}</div>
-      <span className="tag">{row.status === "done" ?
-        row.publish_action === "draft" ? "已存平台草稿" : "平台已返回成功" :
-        PUBLISH_STATUS[row.status] || row.status}</span>
-      {row.result_url && /^https?:\/\//.test(row.result_url) &&
-        <a href={row.result_url} target="_blank" rel="noreferrer">平台回执</a>}
-    </div>)}
-    {!rows.length && !error && <Empty title={data ? "暂无发布记录" : "正在读取发布记录…"} icon="clock"/>}
-    <Pager total={rows.length} page={page} size={10} set={setPage}/>
-  </>;
 }
