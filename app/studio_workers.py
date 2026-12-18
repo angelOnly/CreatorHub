@@ -38,6 +38,8 @@ async def serve_request(app, sock):
                 await write_event(writer, {"type": "workspace.receive"})
                 return await read_event(reader)
             except asyncio.IncompleteReadError:
+                if scope["type"] == "websocket":
+                    return {"type": "websocket.disconnect", "code": 1006}
                 return {"type": "http.disconnect"}
 
         await app(scope, receive, lambda message: write_event(writer, message))
@@ -147,7 +149,7 @@ class Workspaces:
                     demand.clear()
                     event = await receive()
                     await write_event(writer, event)
-                    if event["type"] == "http.disconnect":
+                    if event["type"] in {"http.disconnect", "websocket.disconnect"}:
                         return
             sender = None
             try:
@@ -164,6 +166,8 @@ class Workspaces:
                         continue
                     await send(event)
                     started = True
+                    if event["type"] == "websocket.close":
+                        break
                     if event["type"] == "http.response.body" and not event.get("more_body"):
                         break
             finally:
@@ -172,6 +176,10 @@ class Workspaces:
                     await asyncio.gather(sender, return_exceptions=True)
                 writer.close()
         except (EOFError, OSError, RuntimeError):
+            if scope["type"] == "websocket":
+                with suppress(RuntimeError, OSError):
+                    await send({"type": "websocket.close", "code": 1011})
+                return
             if started:
                 raise
             log.exception("用户工作区暂时不可用")

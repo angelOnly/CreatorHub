@@ -9,7 +9,7 @@ from typing import Literal
 from pathlib import Path
 import re
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -102,6 +102,14 @@ def create_app():
         return {"token": app.state.users.token(user(request)["id"], purpose)}
 
     async def dispatch(scope, receive, send):
+        if scope["type"] == "websocket":
+            socket = WebSocket(scope, receive, send)
+            identity = await run_in_threadpool(app.state.users.identify, socket.cookies.get(COOKIE))
+            if not identity or scope["path"] != "/api/login/browser/view":
+                await socket.close(code=1008)
+                return
+            await app.state.workspaces.dispatch(identity["id"], scope, receive, send)
+            return
         request = Request(scope)
         auth = request.headers.get("authorization")
         bearer = auth is not None

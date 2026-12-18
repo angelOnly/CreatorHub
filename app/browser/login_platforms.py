@@ -35,6 +35,7 @@ async def interactive_login(mgr: BrowserManager, identity: Identity,
                             timeout_seconds: int = 180,
                             start_url: str = "https://www.douyin.com/",
                             force_reauth: bool = False,
+                            on_page=None,
                             ) -> Tuple[bool, str, str]:
     """返回 (是否成功, storage_state_json, nickname)。
     在账号专属持久 profile(独立 UA/视口/时区/代理/指纹)里有头扫码,
@@ -56,6 +57,8 @@ async def interactive_login(mgr: BrowserManager, identity: Identity,
 
     try:
         await page.goto(start_url, wait_until="domcontentloaded", timeout=30000)
+        if on_page:
+            on_page(page)
         await _focus(page)
         # 尝试自动弹出登录框(失败也没关系,用户可自行点“登录”)
         await human_click_first(

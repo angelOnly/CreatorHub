@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import {openLoginView} from "./loginView";
 import {api, useResource, PLATFORMS, WATCH_PLATFORMS, platformName, accountName, count, time,
   I, Action, Alert, Art, Empty, Mark, Modal, Pager} from "./shared";
 
@@ -513,6 +514,8 @@ export function Accounts({rows, works, benchmarks, login, riskByAccount, refresh
 }
 
 export function Login({platform, close, saved}) {
+  const view = React.useRef(null);
+  useEffect(() => () => view.current?.close(), []);
   const [chosen, setChosen] = useState(platform || "douyin");
   const [task, setTask] = useState(null);
   const [error, setError] = useState("");
@@ -528,6 +531,7 @@ export function Login({platform, close, saved}) {
         if (!alive) return;
         if (result.status === "confirmed") { saved(); return; }
         if (["expired","error"].includes(result.status)) {
+          view.current?.close(); setInfo("");
           setTask(null); setBusy(false); setError(result.error || result.message || "扫码未完成，请重试");
           return;
         }
@@ -545,17 +549,29 @@ export function Login({platform, close, saved}) {
   async function connect() {
     setBusy(true); setError("");
     try {
+      view.current = chosen === "douyin" ? openLoginView() : null;
       const result = await api("/api/login/" + PLATFORMS[chosen][4] + "/start", {method:"POST"});
-      setTask(result.task_id); setInfo(result.hint || "请在弹出的平台窗口扫码");
-    } catch (ex) { setBusy(false); setError(ex.message); }
+      setTask(result.task_id);
+      view.current?.start(result.task_id);
+      setInfo(view.current ? "请在新窗口中扫码" : result.hint || "请在弹出的平台窗口扫码");
+    } catch (ex) { view.current?.close(); setBusy(false); setError(ex.message); }
+  }
+  function reopen() {
+    view.current?.close();
+    try {
+      view.current = openLoginView();
+      view.current.start(task);
+      setError("");
+    } catch (ex) { setError(ex.message); }
   }
   return <Modal title="连接媒体平台" close={close}>
     <div className="col"><label>选择平台<select value={chosen} disabled={busy} onChange={e => setChosen(e.target.value)}>
       {Object.keys(PLATFORMS).map(key => <option key={key} value={key}>{platformName(key)}</option>)}
     </select></label>
-    <p>在本机弹出的平台窗口扫码。连接完一个账号后，可以继续添加同平台的其他账号。</p>
+    <p>{chosen === "douyin" ? "在新窗口中用抖音 App 扫码并确认登录。" : "在运行服务的电脑上扫码。"}连接完一个账号后，可以继续添加同平台的其他账号。</p>
     {info && <p role="status">{info}</p>}<Alert error={error}/>
     <div className="toolbar"><Action className="primary" disabled={busy} onClick={connect}>{busy ? "等待登录" : "打开扫码窗口"}</Action>
+      {task && chosen === "douyin" && <Action onClick={reopen}>重新打开窗口</Action>}
       <Action onClick={close}>关闭</Action></div></div>
   </Modal>;
 }

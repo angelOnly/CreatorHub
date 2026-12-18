@@ -5,7 +5,7 @@ from ipaddress import ip_address
 import os
 from urllib.parse import urlsplit
 
-from fastapi import Request
+from starlette.requests import HTTPConnection as Request
 from fastapi.responses import JSONResponse
 
 
@@ -50,10 +50,11 @@ class LocalAccessMiddleware:
         self.trusted_proxy = os.environ.get("CREATORHUB_TRUSTED_PROXY", "")
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        ws = scope["type"] == "websocket"
+        if scope["type"] not in {"http", "websocket"}:
             await self.app(scope, receive, send)
             return
-        request = Request(scope, receive=receive)
+        request = Request(scope)
         path = scope.get("path", "")
         api = path == "/api" or path.startswith("/api/")
         error = None
@@ -77,11 +78,16 @@ class LocalAccessMiddleware:
             valid_local = valid_proxy = False
         if not (valid_local or valid_proxy):
             error = "请通过本机地址或已配置的工作台域名访问"
+        elif ws and len(request.headers.getlist("origin")) != 1:
+            error = "缺少工作台来源"
         elif api and (request.headers.get("sec-fetch-site", "") in {"cross-site", "same-site"}
                       or ("origin" in request.headers and not _same_origin(
-                          self.public_url if valid_proxy else str(request.url), request.headers["origin"]))):
+                          self.public_url if valid_proxy else str(request.url).replace("ws:", "http:", 1), request.headers["origin"]))):
             error = "请从 CreatorHub 同源页面发起请求"
         if error:
+            if ws:
+                await send({"type": "websocket.close", "code": 1008})
+                return
             await JSONResponse({"detail": error}, status_code=403,
                                headers={"Cache-Control": "no-store"})(scope, receive, send)
             return

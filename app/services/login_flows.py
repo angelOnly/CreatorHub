@@ -43,6 +43,7 @@ from app.services import account_profiles as account_profiles_service
 from app.services import browser_runtimes as browser_runtimes_service
 from app.services import login_sessions as login_sessions_service
 from app.services import proxies as proxies_service
+from app.services.login_view import pages
 
 
 async def _run_login(task_id: str, creator: bool = False, account_id: int | None = None,
@@ -320,7 +321,8 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
             else:
                 reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_login(
-                    app_runtime.browser, identity, **reauth_options)
+                    app_runtime.browser, identity, on_page=lambda page: pages.update({task_id: page}),
+                    **reauth_options)
 
         # 浏览器已经完成实际后端选择；此时快照能反映系统 Chrome 或真实回退。
         login_environment = app_runtime.browser.environment_snapshot(identity, headless=False)
@@ -591,6 +593,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
             error=_friendly_login_error(e, platform=platform, has_proxy=bool(proxy)),
             environment=login_environment)
     finally:
+        pages.pop(task_id, None)
         if proxy_reservation_key:
             release_proxy_reservation(proxy_reservation_key)
 

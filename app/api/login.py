@@ -34,8 +34,10 @@ from app.profiles import assign_proxy_from_pool, ensure_identity, inspect_accoun
 from app.services import account_profiles as account_profiles_service
 from app.services import login_flows as login_flows_service
 from app.services import login_sessions as login_sessions_service
+from app.services.login_view import login_view
 
 router = APIRouter()
+router.add_api_websocket_route("/api/login/browser/view", login_view)
 
 
 def _finalize_imported_account_identity(acc: DouyinAccount) -> None:
