@@ -1,6 +1,6 @@
 import React, {useState} from "react";
 import {useResource, Action, Alert, Empty, Mark, Pager, accountName, platformName, time} from "./shared";
-import {openDouyinView} from "./loginView";
+import {openPlatformView} from "./loginView";
 
 const labels = {pending:"排队中", scheduled:"已定时", blocked:"已暂缓", publishing:"执行中", verification:"等待验证",
   done:"已发布", saved:"已存平台草稿", uncertain:"待核对", failed:"失败", canceled:"已取消"};
@@ -50,7 +50,7 @@ function PublishRow({row, title, account}) {
   const status = statusOf(row);
   function reopen() {
     try {
-      openDouyinView({publish:true}).start(row.id);
+      openPlatformView({platform:row.platform, publish:true}).start({publish_id:row.id}, [row]);
       setWarning("");
     } catch (err) {setWarning(err.message);}
   }
@@ -64,8 +64,8 @@ function PublishRow({row, title, account}) {
     </div>
     <div className="toolbar">
       <span className={"tag publish-" + status}>{labels[status] || status}</span>
-      {row.platform === "douyin" && ["pending","publishing","blocked","verification"].includes(status) &&
-        <Action onClick={reopen}>打开抖音页面</Action>}
+      {["pending","publishing","blocked","verification"].includes(status) &&
+        <Action onClick={reopen}>打开{platformName(row.platform)}页面</Action>}
       {row.result_url && /^https?:\/\//.test(row.result_url) &&
         <a href={row.result_url} target="_blank" rel="noreferrer">平台回执</a>}
     </div>

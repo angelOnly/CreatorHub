@@ -81,7 +81,7 @@ async def _find_draft(page, article_id, title):
 
 async def save_qq_draft(mgr, identity, state, media_type, title, desc, files, *,
                         cover_path='', topics='', qq_options=None, save_as_draft=False,
-                        headed=True, on_submit=None, on_stage=None):
+                        headed=True, on_submit=None, on_stage=None, on_page=None):
     if mgr is None or identity is None or identity.platform != 'qq_content' or not state:
         return False, '', '请先完成企鹅号登录'
     if media_type != 'article' or not save_as_draft:
@@ -98,6 +98,8 @@ async def save_qq_draft(mgr, identity, state, media_type, title, desc, files, *,
     retain = bool(headed and getattr(mgr, 'resident_sessions', False))
     async with mgr.temporary_headed_context(identity, keep_context=retain) as ctx:
         page = await mgr.acquire_headed_page(ctx, identity, reuse_task_page=retain)
+        if on_page:
+            on_page(page)
         try:
             await _notify(on_stage, '正在打开企鹅号文章编辑器')
             # 等待编辑器初始化及网络安静，让自动保存缓存先恢复。

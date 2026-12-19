@@ -104,6 +104,7 @@ async def interactive_rednote_login(
     timeout_seconds: int = 240,
     force_reauth: bool = False,
     status_callback=None,
+    on_page=None,
 ) -> Tuple[bool, str, str]:
     """海外小红书（Rednote）主站扫码/网页登录。
 
@@ -220,6 +221,8 @@ async def interactive_rednote_login(
         await page.goto(
             REDNOTE_LOGIN_URL, wait_until="domcontentloaded", timeout=60000
         )
+        if on_page:
+            on_page(page)
         qr_triggered = await _ensure_rednote_login_modal(page)
         security_verification_seen = _is_rednote_security_verification_url(page.url)
         loop = asyncio.get_running_loop()
@@ -249,6 +252,8 @@ async def interactive_rednote_login(
                 _LOG.info("Rednote device verification detected: %s", page.url)
                 await report_status(str(page.url or ""))
             active_page = usable_page(page)
+            if on_page and active_page is not None:
+                on_page(active_page)
             active_url = str(getattr(active_page, "url", "") or "")
             if (
                 security_notified
@@ -381,6 +386,7 @@ async def interactive_rednote_creator_login(
     identity: Identity,
     timeout_seconds: int = 240,
     force_reauth: bool = False,
+    on_page=None,
 ) -> Tuple[bool, str, str]:
     """海外小红书创作服务平台登录（``creator.rednote.com/login``，发布与笔记管理用）。"""
     from app.browser.manager import install_rednote_domain_guard
@@ -402,6 +408,8 @@ async def interactive_rednote_creator_login(
     async with mgr.visible_page(identity) as page:
         await _focus(page)
         await page.goto(CREATOR_LOGIN_URL, wait_until="commit", timeout=60000)
+        if on_page:
+            on_page(page)
         await _focus(page)
         init_ws = await _rednote_web_session(ctx)
         deadline = asyncio.get_running_loop().time() + max(0, timeout_seconds)

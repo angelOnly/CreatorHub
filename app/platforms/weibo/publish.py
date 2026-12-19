@@ -13,7 +13,7 @@ async def _notify(callback, text):
 
 async def publish_weibo(mgr, identity, state, media_type, title, desc, files, *,
                         topics='', visibility='public', headed=True,
-                        save_as_draft=False, on_submit=None, on_stage=None):
+                        save_as_draft=False, on_submit=None, on_stage=None, on_page=None):
     if mgr is None or identity is None or not state:
         return False, '', '请先完成微博扫码登录'
     if files:
@@ -58,6 +58,8 @@ async def publish_weibo(mgr, identity, state, media_type, title, desc, files, *,
     retain = bool(headed and getattr(mgr, 'resident_sessions', False))
     async with mgr.temporary_headed_context(identity, keep_context=retain) as ctx:
         page = await mgr.acquire_headed_page(ctx, identity, reuse_task_page=retain)
+        if on_page:
+            on_page(page)
         page.on('response', on_response)
         try:
             await _notify(on_stage, '正在打开微博发布页面')

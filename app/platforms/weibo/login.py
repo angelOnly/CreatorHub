@@ -7,7 +7,7 @@ from app.browser.login_platforms import _close_login_context
 from app.browser.storage_state import capture_context_storage_state
 
 
-async def interactive_weibo_login(mgr, identity, timeout_seconds=300, force_reauth=False):
+async def interactive_weibo_login(mgr, identity, timeout_seconds=300, force_reauth=False, on_page=None):
     ctx = await mgr.open_headed(identity)
     if force_reauth:
         await ctx.clear_cookies()
@@ -16,6 +16,8 @@ async def interactive_weibo_login(mgr, identity, timeout_seconds=300, force_reau
     await _focus(page)
     try:
         await page.goto('https://weibo.com/', wait_until='domcontentloaded', timeout=45000)
+        if on_page:
+            on_page(page)
         await _focus(page)
         # 页面可能先进入游客首页，由用户点击登录/注册并扫码。
         button = page.get_by_role('button', name='登录/注册')

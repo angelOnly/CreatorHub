@@ -433,8 +433,8 @@ class ResearchTests(IsolatedAsyncioTestCase):
                 record.local_path, record.download_status = str(audio), "done"
                 session.add(record)
                 session.commit()
-            benchmark_preparation.prepare_benchmarks(engine)
-            benchmark_preparation.prepare_benchmarks(engine)
+            benchmark_preparation.prepare_benchmarks()
+            benchmark_preparation.prepare_benchmarks()
             before = (await self.client.get("/api/research/materials")).json()
             self.assertEqual(before["eligible"], 2)
             with get_session() as session:

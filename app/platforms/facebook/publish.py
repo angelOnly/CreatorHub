@@ -762,6 +762,7 @@ async def publish_facebook(
     timeout_seconds: int = 180,
     on_submit: Optional[Callable[[], Any]] = None,
     on_stage: Optional[Callable[[str], Any]] = None,
+    on_page=None,
 ) -> Tuple[bool, str, str]:
     """执行 Facebook 帖子发布（支持视频自定义封面及支持页面的草稿保存），返回 `(ok, published_url_or_id, error)`。"""
     if mgr is None or identity is None:
@@ -810,6 +811,8 @@ async def publish_facebook(
 
     ctx = await mgr.open_headed(identity) if headed else await mgr.context_for(identity)
     page = await ctx.new_page()
+    if on_page:
+        on_page(page)
 
     def _on_request(req) -> None:
         nonlocal create_request_sent

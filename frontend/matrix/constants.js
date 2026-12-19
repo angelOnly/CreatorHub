@@ -1,3 +1,4 @@
+import {jobResult} from "../studio/jobResult";
 // Shared helpers, platform metadata, and API client for CreatorHub Matrix React Islands.
 export const PLATFORMS = [
   { id: "douyin", name: "抖音", short: "抖音", color: "#fe2c55", hasCreatorLogin: true, hasCookie: true, titleCap: 30 },
@@ -43,7 +44,7 @@ export async function matrixApi(path, opts) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.detail || `请求失败 (${res.status})`);
   }
-  return res.json();
+  return jobResult(res, await res.json());
 }
 
 export function matrixToast(msg, type = "info", ms = 3600) {

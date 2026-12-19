@@ -352,7 +352,7 @@ def _publish_dict(t: PublishTask) -> dict:
         "sohu_options": sohu_opts if isinstance(sohu_opts, dict) else {},
         "qq_options": qq_opts if isinstance(qq_opts, dict) else {},
         "error": "" if t.status == "publishing" else t.error,
-        "live_stage": app_runtime.engine.get_publish_stage(t.id) if (t.status == "publishing" and app_runtime.engine and hasattr(app_runtime.engine, "get_publish_stage")) else "",
+        "live_stage": (progress_hub.get(f"publish:{t.id}") or {}).get("phase_label", "") if t.status == "publishing" else "",
         "media_count": len(json.loads(t.media_json or "[]")),
         "source_platform": t.source_platform, "source_content_id": t.source_content_id,
         "scheduled_at": (utc_iso(t.scheduled_at) if t.scheduled_at_is_utc
@@ -846,7 +846,7 @@ async def enqueue_publish_draft(tid: int):
 
 
 @router.post("/api/publish/{tid}/run-now")
-async def run_publish(tid: int, close_open_browser: bool = False, async_mode: bool = False):
+async def run_publish(tid: int, close_open_browser: bool = False):
     if not app_runtime.engine:
         raise HTTPException(503, "引擎未就绪")
     with get_session() as s:
@@ -899,10 +899,6 @@ async def run_publish(tid: int, close_open_browser: bool = False, async_mode: bo
             t.status = "pending"
             t.error = ""
             s.add(t); s.commit()
-    if not async_mode:
-        return await app_runtime.engine.publish_task(
-            tid, close_open_browser=close_open_browser
-        )
     if tid in getattr(app_runtime.engine, "_publishing", set()):
         return {"ok": True, "queued": True, "already_running": True, "task_id": tid}
     with get_session() as s:

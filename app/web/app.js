@@ -110,6 +110,17 @@ function apiFetch(path, options) {
   return fetch(path, { ...options, credentials: "same-origin" });
 }
 
+async function readJobResult(r, data) {
+  if (r.status !== 202 || !data.job_id || data.status !== "queued") return data;
+  // 只查询已提交的任务，不再发送原写请求。
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    const state = await api("/api/jobs/" + data.job_id);
+    if ((state.status === "running" && state.result?.task_key) || state.status === "completed") return state.result;
+    if (!["queued", "running"].includes(state.status)) throw new Error(state.error || "任务已取消");
+  }
+}
+
 // 支持真实上传字节进度、速率与取消的 FormData 上传封装（替代无进度的 fetch 上传）。
 function apiUploadWithProgress(path, formData, { onProgress = null, signal = null } = {}) {
   return new Promise((resolve, reject) => {
@@ -147,7 +158,7 @@ function apiUploadWithProgress(path, formData, { onProgress = null, signal = nul
         if (typeof onProgress === "function") {
           try { onProgress({ loaded: 1, total: 1, percent: 100, speedBps: 0, etaSeconds: 0 }); } catch (_) {}
         }
-        resolve(body);
+        resolve(readJobResult(xhr, body));
         return;
       }
       const err = new Error(apiErrorMessage(body.detail, xhr.status));
@@ -193,7 +204,8 @@ const api = async (path, opts) => {
         error.detail = body.detail;
         throw error;
       }
-      return await r.json();
+      const data = await r.json();
+      return readJobResult(r, data);
     };
     const result = window.CreatorHubSubmissions ? await window.CreatorHubSubmissions.run(path, opts, send) : await send(opts);
     globalThis.CreatorHubWorkbench?.requestResult?.({ path, request: workbenchRequest, ok: true, method: (opts.method || "GET").toUpperCase() });
@@ -6623,18 +6635,9 @@ async function syncMyWorks() {
   if (!HUB_ACC) { toast("请先选择账号", "err"); return; }
   await withBusy(evtBtn(), "发起中", async () => {
     try {
-      const r = await api("/api/accounts/" + HUB_ACC + "/works/sync?async_mode=true", { method: "POST" });
-      if (r.async && r.queued) {
-        if (r.task_key) _WATCHED_WORKS_SYNCS.add(r.task_key);
-        toast("已开始后台同步本账号作品，可在右上角「活动中心」查看进度", "info", 4500);
-        return;
-      }
-      if (r.skipped) { toast(`同步暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000); return; }
-      toast(`同步完成:抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}${r.warning ? `；${r.warning}` : ""}`, r.warning ? "info" : "ok", r.warning ? 7000 : undefined);
-      refreshMyWorks();
-      refreshHubSummary();
-      if (typeof refreshAccounts === "function") refreshAccounts();
-      window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+      const r = await api("/api/accounts/" + HUB_ACC + "/works/sync", { method: "POST" });
+      if (r.task_key) _WATCHED_WORKS_SYNCS.add(r.task_key);
+      toast("已开始后台同步本账号作品，可在右上角「活动中心」查看进度", "info", 4500);
     }
     catch (e) { toast("同步失败:" + e.message, "err"); }
   });
@@ -11006,43 +11009,19 @@ async function runShareDownload(download, button = null) {
     const parsed = await parseShareLinks(null);
     if (!parsed || !parsed.count) return;
   }
-  if (download) {
-    $("sd-msg").textContent = "正在提交后台下载任务…";
-    await withBusy(btn, "提交中", async () => {
-      try {
-        const job = await api("/api/share-download/jobs", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(shareRequestBody(true)),
-        });
-        $("sd-msg").textContent = `已提交后台下载（#${job.id}），可继续添加链接或切换页面 ✓`;
-        toast("已加入后台下载队列，实时进度可在当前页或右上角活动中心查看", "ok", 4500);
-        renderShareLiveJobs();
-      } catch (e) {
-        $("sd-msg").textContent = "提交失败：" + e.message;
-        toast("提交失败：" + e.message, "err", 7000);
-      }
-    });
-    return;
-  }
-  $("sd-msg").textContent = "正在读取远端作品信息…";
-  await withBusy(btn, "读取中", async () => {
+  const action = download ? "下载" : "解析";
+  $("sd-msg").textContent = "正在提交后台" + action + "任务…";
+  await withBusy(btn, "提交中", async () => {
     try {
-      const response = await api("/api/share-download", {
+      const job = await api("/api/share-download/jobs", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(shareRequestBody(false)),
+        body: JSON.stringify(shareRequestBody(download)),
       });
-      renderShareResult(response, false);
-      if (response.ok) {
-        $("sd-msg").textContent = "作品信息读取完成 ✓";
-        toast("作品信息读取完成", "ok");
-      } else {
-        const first = (response.results || []).find(x => !x.ok);
-        $("sd-msg").textContent = "处理完成，但有失败项：" + ((first && first.error) || "");
-        toast("有链接处理失败，请查看结果", "err", 7000);
-      }
+      $("sd-msg").textContent = "已提交后台" + action + "（#" + job.id + "），可切换页面";
+      renderShareLiveJobs();
     } catch (e) {
-      $("sd-msg").textContent = "处理失败：" + e.message;
-      toast("处理失败：" + e.message, "err", 7000);
+      $("sd-msg").textContent = "提交失败：" + e.message;
+      toast("提交失败：" + e.message, "err", 7000);
     }
   });
 }
@@ -12707,21 +12686,15 @@ async function runNow(id) {
   const btn = evtBtn();
   await withBusy(btn, "发起中", async () => {
     try {
-      const r = await api("/api/monitors/" + id + "/run-now?async_mode=true", { method: "POST" });
-      if (r.async && r.queued) {
-        if (r.task_key) _WATCHED_MONITOR_SCANS.add(r.task_key);
-        toast(r.already_running ? "该监控正在后台抓取中，可在右上角「活动中心」查看进度" : "已开始后台抓取，可在右上角「活动中心」查看实时进度", "info", 4500);
-        return;
+      const r = await api("/api/monitors/" + id + "/run-now", { method: "POST" });
+      if (r.status === "completed") {
+        toast(r.phase_label || "采集完成", "ok");
+        refreshMonitors();
+        refreshContents(false);
+      } else {
+        _WATCHED_MONITOR_SCANS.add(r.task_key);
+        toast("已开始后台抓取，可在右上角「活动中心」查看实时进度", "info", 4500);
       }
-      if (r.skipped) toast(r.reason || "本轮已跳过，请查看监控状态", "info", 6000);
-      else if (r.partial) toast(`部分完成：已获取 ${r.captured ?? r.new} 条作品，${r.failed || 0} 条详情失败。${r.error || ""}`, "info", 10000);
-      else if (r.error) toast("抓取未成功:" + r.error, "err", 10000);
-      else if (r.refreshed) toast(`抓取完成，新增 ${r.new} 条记录；已刷新 ${r.refreshed} 条失败记录的访问参数，可在作品记录中手动重试。`, "info", 10000);
-      else if ((r.scanned ?? 0) === 0 && (r.new ?? 0) === 0 && !r.filtered && (r.backfill_count === 0 || monitorById(id)?.initial_backfill_count === 0)) {
-        toast("未抓取到作品：当前「首次历史回填」为“不回填历史(0 条)”，仅监控新建之后的新发布；可在「编辑」中改为“最近 5 条”后重抓。", "info", 8000);
-      }
-      else toast(`抓取完成,检查 ${r.scanned ?? r.new} 条，筛除 ${r.filtered || 0} 条，新增 ${r.new} 条`, "ok");
-      refreshMonitors(); refreshContents();
     } catch (e) { toast("抓取失败:" + e.message, "err"); }
   });
 }
@@ -16194,7 +16167,7 @@ async function runPublish(id, closeOpenBrowser = false) {
   let res = null;
   await withBusy(btn, "启动中", async () => {
     try {
-      const qs = `?async_mode=true${closeOpenBrowser ? "&close_open_browser=true" : ""}`;
+      const qs = closeOpenBrowser ? "?close_open_browser=true" : "";
       res = await api("/api/publish/" + id + "/run-now" + qs, { method: "POST" });
       if (!res?.ok && res?.blocked_by === "open_browser" && !closeOpenBrowser) {
         return;

@@ -191,7 +191,7 @@ async def _paste_image(editor, image_path, platform):
 
 async def publish_article(mgr, identity, state, media_type, title, desc, files, *,
                           cover_path='', topics='', save_as_draft=False, headed=True,
-                          on_submit=None, on_stage=None):
+                          on_submit=None, on_stage=None, on_page=None):
     platform = identity.platform if identity else ''
     if platform not in ARTICLE_PLATFORMS or not state:
         return False, '', '请先完成文章平台登录'
@@ -210,6 +210,8 @@ async def publish_article(mgr, identity, state, media_type, title, desc, files, 
     retain = bool(headed and getattr(mgr, 'resident_sessions', False))
     async with mgr.temporary_headed_context(identity, keep_context=retain) as ctx:
         page = await mgr.acquire_headed_page(ctx, identity, reuse_task_page=retain)
+        if on_page:
+            on_page(page)
         try:
             await _notify(on_stage, '正在打开文章编辑页面')
             await page.goto(_PAGES[platform], wait_until='domcontentloaded', timeout=60000)

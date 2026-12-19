@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import {Modal, useResource} from "./studio/shared";
+import {api, Modal, useResource} from "./studio/shared";
 
 const reportPlugins = [remarkGfm];
 const reportComponents = {
@@ -17,14 +17,8 @@ const labels = {
   failed: "分析中断", interrupted: "可继续", canceled: "已取消",
 };
 
-async function request(path, method = "GET", body) {
-  const response = await fetch(path, {
-    method, headers: body === undefined ? {} : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "请求参数不正确");
-  return result;
+function request(path, method = "GET", body, signal) {
+  return api(path, {method, body, signal});
 }
 
 function EvidenceButtons({ entries, open }) {
@@ -257,9 +251,12 @@ export function ResearchPanel({section = "all", openSettings}) {
   useEffect(() => {
     if (!runId || !ACTIVE.has(run.status)) return;
     let gone = false;
-    const timer = setInterval(async () => {
+    let timer, controller;
+    async function poll() {
+      controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
       try {
-        const next = await request("/api/topic-runs/" + encodeURIComponent(runId));
+        const next = await request("/api/topic-runs/" + encodeURIComponent(runId), "GET", undefined, controller.signal);
         if (!gone) {
           setRun(next);
           if (!ACTIVE.has(next.status)) {
@@ -268,8 +265,13 @@ export function ResearchPanel({section = "all", openSettings}) {
           }
         }
       } catch (err) { if (!gone) setError(err.message); }
-    }, 1250);
-    return () => { gone = true; clearInterval(timer); };
+      finally {
+        clearTimeout(timeout);
+        if (!gone) timer = setTimeout(poll, 1250);
+      }
+    }
+    timer = setTimeout(poll, 1250);
+    return () => { gone = true; clearTimeout(timer); controller?.abort(); };
   }, [runId, run?.status]);
 
   function start(topicId) {

@@ -172,7 +172,7 @@ async def post_diagnostic_report_text(body: IssueNoteIn):
 
 
 @router.get("/api/diagnostics/export.zip")
-async def export_diagnostic_bundle(note: str = Query("", max_length=2000)):
+def export_diagnostic_bundle(note: str = Query("", max_length=2000)):
     archive = build_diagnostic_zip(note=note)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     filename = f"creatorhub-diagnostics-{stamp}.zip"

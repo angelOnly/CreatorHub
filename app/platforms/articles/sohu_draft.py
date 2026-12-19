@@ -427,7 +427,7 @@ async def _matches(page, title, desc, files, cover_path, names, options, *, on_m
 
 async def save_sohu_draft(mgr, identity, state, media_type, title, desc, files, *,
                           cover_path='', topics='', sohu_options=None, save_as_draft=False, headed=True,
-                          on_submit=None, on_stage=None):
+                          on_submit=None, on_stage=None, on_page=None):
     if mgr is None or identity is None or identity.platform != 'sohu' or not state:
         return False, '', '请先完成搜狐号登录'
     if media_type != 'article' or not save_as_draft:
@@ -450,6 +450,8 @@ async def save_sohu_draft(mgr, identity, state, media_type, title, desc, files, 
     retain = bool(headed and getattr(mgr, 'resident_sessions', False))
     async with mgr.temporary_headed_context(identity, keep_context=retain) as ctx:
         page = await mgr.acquire_headed_page(ctx, identity, reuse_task_page=retain)
+        if on_page:
+            on_page(page)
         try:
             await _notify(on_stage, '正在检查搜狐内容列表')
             await _open_list(page)

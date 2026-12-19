@@ -58,7 +58,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
     import shutil
     from app.browser import Identity, generate_identity_fields
     app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="waiting", platform=platform, creator=creator,
+        status="opening", platform=platform, creator=creator,
         account_id=account_id)
     fresh_account = account_id is None
     acc_id = account_id
@@ -198,7 +198,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
         if proxy_warning and isinstance(login_environment, dict):
             login_environment = {**login_environment, "proxy_warning": proxy_warning}
         app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-            status="waiting", platform=platform, creator=creator,
+            status="opening", platform=platform, creator=creator,
             account_id=account_id, environment=login_environment,
             warning=proxy_warning)
 
@@ -214,9 +214,16 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     operation_target=identity) as guarded:
                 yield guarded
 
+        # 只登记当前登录任务的实际平台页，不转发环境检查等辅助标签页。
+        def show_page(page):
+            pages[task_id] = page
+            state = app_runtime.login_tasks[task_id]
+            if state["status"] == "opening":
+                app_runtime.login_tasks[task_id] = {**state, "status": "waiting"}
+
+        reauth_options = {"force_reauth": bool(account_id), "on_page": show_page}
         async with _login_guard():
             if platform == "xhs":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 if creator:
                     ok, state_json, nickname = await interactive_xhs_creator_login(
                         app_runtime.browser, identity, **reauth_options)
@@ -242,7 +249,6 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                         app_runtime.browser, identity, timeout_seconds=300,
                         **reauth_options)
             elif platform == "kuaishou":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 if creator:
                     ok, state_json, nickname = await interactive_ks_creator_login(
                         app_runtime.browser, identity, **reauth_options)
@@ -250,19 +256,15 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     ok, state_json, nickname = await interactive_ks_login(
                         app_runtime.browser, identity, **reauth_options)
             elif platform == "shipinhao":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_channels_login(
                     app_runtime.browser, identity, **reauth_options)
             elif platform == "tiktok":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_tiktok_login(
                     app_runtime.browser, identity, **reauth_options)
             elif platform == "bilibili":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_bilibili_login(
                     app_runtime.browser, identity, **reauth_options)
             elif platform == "rednote":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 if creator:
                     ok, state_json, nickname = await interactive_rednote_creator_login(
                         app_runtime.browser, identity, **reauth_options)
@@ -287,42 +289,32 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                         app_runtime.browser, identity, timeout_seconds=300,
                         **reauth_options)
             elif platform in ARTICLE_PLATFORMS:
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_article_login(
                     app_runtime.browser, identity, **reauth_options)
             elif platform == "wechat_mp":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_wechat_mp_login(
                     app_runtime.browser, identity, **reauth_options)
             elif platform == "weibo":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_weibo_login(
                     app_runtime.browser, identity, **reauth_options)
             elif platform == "instagram":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_instagram_login(
                     app_runtime.browser, identity, **reauth_options)
             elif platform == "twitter":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_twitter_login(
                     app_runtime.browser, identity, **reauth_options)
             elif platform == "facebook":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_facebook_login(
                     app_runtime.browser, identity, **reauth_options)
             elif platform == "youtube":
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_youtube_login(
                     app_runtime.browser, identity, **reauth_options)
             elif creator:
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_creator_login(
                     app_runtime.browser, identity, **reauth_options)
             else:
-                reauth_options = {"force_reauth": True} if account_id else {}
                 ok, state_json, nickname = await interactive_login(
-                    app_runtime.browser, identity, on_page=lambda page: pages.update({task_id: page}),
-                    **reauth_options)
+                    app_runtime.browser, identity, **reauth_options)
 
         # 浏览器已经完成实际后端选择；此时快照能反映系统 Chrome 或真实回退。
         login_environment = app_runtime.browser.environment_snapshot(identity, headless=False)

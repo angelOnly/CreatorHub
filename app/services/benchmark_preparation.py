@@ -24,7 +24,8 @@ def preparation_status():
             "failed": gaps["download_failed"] + gaps["transcript_failed"]}
 
 
-def prepare_benchmarks(engine):
+def prepare_benchmarks(engine=None):
+    """浏览器进程只安排下载，内容进程只领取本地可转写的作品。"""
     with get_session() as session:
         eligible, _, _ = selection_inputs(session, datetime.utcnow())
         pending = [(record, target, transcript) for record, target, transcript in eligible
@@ -42,12 +43,12 @@ def prepare_benchmarks(engine):
     account_gate = {}
     for record, target, transcript in pending:
         if (transcript and transcript.raw_transcript) or resolve_record_local_files("monitor", record):
-            if (transcript and transcript.raw_transcript) or asr_available:
+            if engine is None and ((transcript and transcript.raw_transcript) or asr_available):
                 try:
                     enqueue_extract(source_kind="monitor", source_id=record.id, include_comments=False, raw_only=True)
                 except (ValueError, MediaPrepError) as exc:
                     _LOG.info("对标作品 %s 暂未加入转写队列：%s", record.id, type(exc).__name__)
-        elif target.account_id and record.media_json and _should_download_monitor_aweme(
+        elif engine is not None and target.account_id and record.media_json and _should_download_monitor_aweme(
             record, auto_download=target.download_enabled, media_filter=target.media_filter,
             download_keywords=_monitor_terms(target.download_keywords),
         ):

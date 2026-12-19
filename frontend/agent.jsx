@@ -1,3 +1,4 @@
+import {jobResult} from "./studio/jobResult";
 import React, { useEffect, useRef, useState } from "react";
 import { Icon, Tabs, SelectBox } from "./ui/primitives";
 import { selectionMarker } from "./ui/motion";
@@ -27,7 +28,7 @@ async function request(path, options = {}) {
     throw new Error(Array.isArray(detail) ? detail.map(item => `${(item.loc || []).join(".")}: ${item.msg}`).join("；")
       : typeof detail === "string" ? detail : `请求失败（${response.status}）`);
   }
-  return result;
+  return jobResult(response, result);
 }
 const post = (path, body = {}) => request(path, { method: "POST", body: JSON.stringify(body) });
 

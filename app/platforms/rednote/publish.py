@@ -799,6 +799,7 @@ async def publish_rednote_browser(
     save_as_draft: bool = False,
     on_submit: Any = None,
     on_stage: Any = None,
+    on_page=None,
 ) -> RednoteWriteOutcome:
     """Submit one Rednote note (or save to creator draft box) via ``creator.rednote.com``."""
     try:
@@ -841,6 +842,8 @@ async def publish_rednote_browser(
     try:
         await _notify_stage(on_stage, "正在打开海外小红书创作者中心并上传媒体…")
         async with mgr.visible_page(identity, url=_publish_url(media_type)) as page:
+            if on_page:
+                on_page(page)
             cur_url = str(getattr(page, "url", "") or "").lower()
             if "login" in cur_url or "passport" in cur_url:
                 return RednoteWriteOutcome(
@@ -1155,6 +1158,7 @@ async def publish_rednote(
     preserve_error: bool = False,
     on_submit=None,
     on_stage=None,
+    on_page=None,
 ) -> Tuple[bool, str, str | RednoteApiError]:
     """Publish a Rednote note (or save to creator draft box) via browser RPA or experimental API."""
     _ = headed
@@ -1179,7 +1183,7 @@ async def publish_rednote(
             cover_path=cover_path,
             save_as_draft=save_as_draft,
             on_submit=on_submit,
-            on_stage=on_stage,
+            on_stage=on_stage, on_page=on_page,
         )
         return outcome.legacy()
 

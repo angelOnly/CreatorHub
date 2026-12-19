@@ -556,6 +556,6 @@ def queue_publish(draft_id: str, body: ConfirmPlan, request: Request):
 
         result, created = submit_once(session, request=request, scope=f"studio-publish:{draft_id}",
                                       body=body, create=create)
-    if created and runtime.engine:
-        runtime.engine.nudge_publish_queue()
+    if created and hasattr(request.app.state, "workers"):
+        request.app.state.workers.notify("browser", ("publish",))
     return result

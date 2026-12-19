@@ -1666,6 +1666,7 @@ async def publish_tiktok(
         timeout_seconds: int = 180,
         on_submit: Callable[[], object | Awaitable[object]] | None = None,
         on_stage: Callable[[str], object | Awaitable[object]] | None = None,
+        on_page=None,
         ) -> Tuple[bool, str, str]:
     """Publish one video (or save to TikTok Studio drafts) and return ``(ok, result_url, error)``."""
     _ = storage_state_json, headed
@@ -1676,6 +1677,8 @@ async def publish_tiktok(
 
     ctx = await mgr.open_headed(identity)
     page = await ctx.new_page()
+    if on_page:
+        on_page(page)
     clicked = False
     try:
         await _notify_stage(on_stage, "正在打开 TikTok Studio 并加载上传页…")

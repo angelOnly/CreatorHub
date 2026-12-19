@@ -655,43 +655,19 @@ async function runShareDownload(download, button = null) {
     const parsed = await parseShareLinks(null);
     if (!parsed || !parsed.count) return;
   }
-  if (download) {
-    $("sd-msg").textContent = "正在提交后台下载任务…";
-    await withBusy(btn, "提交中", async () => {
-      try {
-        const job = await api("/api/share-download/jobs", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(shareRequestBody(true)),
-        });
-        $("sd-msg").textContent = `已提交后台下载（#${job.id}），可继续添加链接或切换页面 ✓`;
-        toast("已加入后台下载队列，实时进度可在当前页或右上角活动中心查看", "ok", 4500);
-        renderShareLiveJobs();
-      } catch (e) {
-        $("sd-msg").textContent = "提交失败：" + e.message;
-        toast("提交失败：" + e.message, "err", 7000);
-      }
-    });
-    return;
-  }
-  $("sd-msg").textContent = "正在读取远端作品信息…";
-  await withBusy(btn, "读取中", async () => {
+  const action = download ? "下载" : "解析";
+  $("sd-msg").textContent = "正在提交后台" + action + "任务…";
+  await withBusy(btn, "提交中", async () => {
     try {
-      const response = await api("/api/share-download", {
+      const job = await api("/api/share-download/jobs", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(shareRequestBody(false)),
+        body: JSON.stringify(shareRequestBody(download)),
       });
-      renderShareResult(response, false);
-      if (response.ok) {
-        $("sd-msg").textContent = "作品信息读取完成 ✓";
-        toast("作品信息读取完成", "ok");
-      } else {
-        const first = (response.results || []).find(x => !x.ok);
-        $("sd-msg").textContent = "处理完成，但有失败项：" + ((first && first.error) || "");
-        toast("有链接处理失败，请查看结果", "err", 7000);
-      }
+      $("sd-msg").textContent = "已提交后台" + action + "（#" + job.id + "），可切换页面";
+      renderShareLiveJobs();
     } catch (e) {
-      $("sd-msg").textContent = "处理失败：" + e.message;
-      toast("处理失败：" + e.message, "err", 7000);
+      $("sd-msg").textContent = "提交失败：" + e.message;
+      toast("提交失败：" + e.message, "err", 7000);
     }
   });
 }

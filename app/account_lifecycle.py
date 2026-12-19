@@ -30,10 +30,9 @@ def active_account_task(session, account_id: int) -> str:
 
 
 def retire_account_tasks(session, account_id: int) -> dict[str, int]:
-    """Call in the same transaction as account deletion, under its work lock.
+    """在账号锁内与删除账号共用事务。
 
-    Keep account references and terminal/uncertain history for audit. Numeric
-    account IDs are permanently reserved and will never identify a new user.
+    历史任务保留原账号编号，已删除的账号编号不会分给新账号。
     """
     counts = {"canceled_tasks": 0, "disabled_rules": 0, "disabled_monitors": 0}
     reason = "绑定账号已删除；历史保留，任务已停止"
@@ -61,8 +60,16 @@ def retire_account_tasks(session, account_id: int) -> dict[str, int]:
         row.finished_at = datetime.utcnow()
         session.add(row)
         counts["canceled_tasks"] += 1
-    for model in (MonitorTarget, CommentWatch, DanmakuWatch,
-                  CommentRule, DmAutoReplyRule):
+    # 抓取源是当前配置。已暂停的订阅也要解绑，避免再次启用或导出已删除的账号。
+    for target in session.exec(select(MonitorTarget).where(MonitorTarget.account_id == account_id)):
+        if target.enabled:
+            counts["disabled_monitors"] += 1
+        # 主动暂停的订阅即使失去抓取源，也不加入批量恢复。
+        target.rebind_required = target.enabled or target.binding_pending
+        target.enabled = False
+        target.binding_pending = False
+        target.account_id = None
+    for model in (CommentWatch, DanmakuWatch, CommentRule, DmAutoReplyRule):
         for row in session.exec(select(model).where(
                 model.account_id == account_id, model.enabled == True)).all():  # noqa:E712
             row.enabled = False

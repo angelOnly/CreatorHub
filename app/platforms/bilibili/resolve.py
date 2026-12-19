@@ -161,6 +161,21 @@ async def resolve_bili_work(
     return ref.work_id if ref else None
 
 
+def parse_creator(text: str) -> Optional[str]:
+    """只从原文提取主页标识，不展开短链。"""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    m_space = _SPACE_RE.search(raw)
+    if m_space:
+        return m_space.group(1)
+    if "/" not in raw and not _BV_RE.search(raw) and not _AV_RE.search(raw):
+        m_uid = _UID_PREFIX_RE.match(raw)
+        if m_uid:
+            return m_uid.group(1)
+    return None
+
+
 async def resolve_bili_mid(
     text: str,
     user_agent: str = "",
@@ -168,22 +183,16 @@ async def resolve_bili_mid(
     proxy: str = "",
 ) -> Optional[str]:
     """从空间链接 `space.bilibili.com/<mid>`、`b23.tv` 短链或纯数字 UID 解析 UP 主 mid。"""
-    raw = (text or "").strip()
-    if not raw:
-        return None
-    m_space = _SPACE_RE.search(raw)
-    if m_space:
-        return m_space.group(1)
+    direct = parse_creator(text)
+    if direct:
+        return direct
+    raw = (text or '').strip()
     if _SHORT_RE.search(raw):
         final_url = await _follow_b23(raw, user_agent, proxy=proxy)
         if final_url:
             m_space = _SPACE_RE.search(final_url)
             if m_space:
                 return m_space.group(1)
-    if "/" not in raw and not _BV_RE.search(raw) and not _AV_RE.search(raw):
-        m_uid = _UID_PREFIX_RE.match(raw)
-        if m_uid:
-            return m_uid.group(1)
     return None
 
 

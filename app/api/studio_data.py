@@ -1,7 +1,4 @@
 """对标工作台的账号配置、批量绑定和只读作品事实。"""
-import asyncio
-from datetime import datetime, timedelta, timezone
-import logging
 from typing import Annotated
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
@@ -11,9 +8,8 @@ from sqlalchemy import func, text
 from sqlmodel import select
 import yaml
 
-from app.api.monitors import (
-    MONITOR_PLATFORMS, TargetIn, TargetUpdate, build_monitor, douyin_number, resolve_monitor, save_monitor_update,
-)
+from app.api.monitors import MONITOR_PLATFORMS, douyin_number, find_source
+from app.services.source_binding import configure_binding, local_creator, readers_by_platform
 from app.api.account_works import _work_dict
 from app import runtime
 from app.db import get_session
@@ -21,7 +17,6 @@ from app.models import (
     AccountWork, BenchmarkMetricSnapshot, ContentRecord, ContentTranscript, DEFAULT_MONITOR_INTERVAL_SECONDS,
     DouyinAccount, MonitorTarget,
 )
-from app.progress_hub import progress_hub
 from app.services.contents import local_video_url
 from app.services.research_data import benchmark_metric_values, iso, work_link
 from app.services.benchmark_collection import collection_status, is_collectable, start_collection
@@ -33,15 +28,13 @@ PLATFORM_NAMES = {"douyin": "抖音", "xhs": "小红书", "shipinhao": "视频�
                   "bilibili": "哔哩哔哩", "instagram": "Instagram", "twitter": "X",
                   "facebook": "Facebook", "youtube": "YouTube"}
 PLATFORM_KEYS = {name: key for key, name in PLATFORM_NAMES.items()}
-_BIND_TASK = "studio_douyin_binding"
-_LOG = logging.getLogger(__name__)
 
 
 class SourceRow(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     platform: str
     author: str = Field(default="", max_length=60)
-    home: str = Field(min_length=1, max_length=4096)
+    home: str = Field(default="", max_length=4096)
     sec_uid: str | None = Field(default=None, pattern=r"^MS4w[\w-]{20,}$")
     reader: int | None = Field(default=None, ge=1)
     interval: float = Field(default=DEFAULT_MONITOR_INTERVAL_SECONDS / 60, gt=0, le=1440)
@@ -60,7 +53,8 @@ class CollectIn(BaseModel):
 
 class BindSourcesIn(CollectIn):
     account_id: int = Field(gt=0)
-    enable: bool = False
+    enable: bool = True
+    rebind: bool = False
 
 
 @router.get("/collect")
@@ -91,95 +85,31 @@ async def collect(body: CollectIn):
     return start_collection(engine, targets)
 
 
-@router.get("/sources-binding")
-async def get_sources_binding():
-    task = progress_hub.get(_BIND_TASK)
-    if not task:
-        return None
-    return {**task["extra"], **{key: task[key] for key in (
-        "task_key", "status", "current", "total", "next_allowed_at", "error",
-    )}}
-
-
-@router.post("/sources-binding", status_code=202)
-async def bind_sources(body: BindSourcesIn):
-    existing = await get_sources_binding()
-    if existing and existing["status"] == "running":
-        raise HTTPException(409, "正在识别对标主页，请等待本轮结束")
-    if runtime.engine is None:
-        raise HTTPException(503, "采集引擎未就绪")
+@router.post("/sources-binding")
+def bind_sources(body: BindSourcesIn):
     with get_session() as session:
-        reader = session.get(DouyinAccount, body.account_id)
-        if not reader or reader.platform != "douyin" or reader.status != "active" or reader.account_role == "publish":
-            raise HTTPException(409, "请选择已登录的抖音采集号或混合号")
-        query = select(MonitorTarget).where(MonitorTarget.target_kind == "creator",
-                                            MonitorTarget.platform == "douyin", MonitorTarget.sec_uid == "")
+        session.execute(text("BEGIN IMMEDIATE"))
+        readers = readers_by_platform(session)
+        platform = next((key for key, ids in readers.items() if body.account_id in ids), None)
+        if not platform:
+            raise HTTPException(409, "请选择已登录且可采集的抓取账号")
+        query = select(MonitorTarget).where(
+            MonitorTarget.platform == platform, MonitorTarget.target_kind == "creator",
+            MonitorTarget.rebind_required.is_(body.rebind),
+            MonitorTarget.binding_pending.is_(not body.rebind),
+            (MonitorTarget.account_id.is_(None) | (MonitorTarget.sec_uid == "")))
         if body.target_ids:
             query = query.where(MonitorTarget.id.in_(body.target_ids))
-        targets = [(row.id, row.source_home) for row in session.exec(query.order_by(MonitorTarget.id))]
-    if not targets:
-        raise HTTPException(409, "当前没有待识别的抖音号")
-    progress_hub.upsert(_BIND_TASK, category="monitor_binding", source_tab="monitors", title="识别抖音主页",
-                        status="running", phase="binding", phase_label="等待识别", current=0, total=len(targets),
-                        extra={"active_id": None, "active_home": "", "results": []})
-    job = asyncio.create_task(_bind_sources(body, targets))
-    runtime._background_tasks.add(job)
-    progress_hub.register_cancel(_BIND_TASK, job.cancel)
-    job.add_done_callback(_finish_binding_job)
-    return await get_sources_binding()
-
-
-def _finish_binding_job(job):
-    runtime._background_tasks.discard(job)
-    if job.cancelled():
-        progress_hub.upsert(_BIND_TASK, status="canceled", phase="canceled", phase_label="已停止识别",
-                            next_allowed_at=None, extra={"active_id": None, "active_home": ""})
-
-
-async def _bind_source(body, target_id):
-    # 只重试 CreatorHub 返回的账号读取间隔，平台验证与冷却会暂停本轮。
-    deadline = datetime.now(timezone.utc) + timedelta(seconds=90)
-    while True:
-        try:
-            return await save_monitor_update(target_id, TargetUpdate(account_id=body.account_id),
-                                             enable_after_binding=body.enable)
-        except HTTPException as error:
-            retry = (error.headers or {}).get("Retry-After", "")
-            seconds = int(retry) if error.status_code == 429 and retry.isdecimal() else 0
-            next_at = datetime.now(timezone.utc) + timedelta(seconds=seconds + 1)
-            if not seconds or next_at > deadline:
-                raise
-            progress_hub.upsert(_BIND_TASK, phase_label="等待账号读取间隔", next_allowed_at=next_at.isoformat())
-            await asyncio.sleep(seconds + 1)
-            progress_hub.upsert(_BIND_TASK, phase_label="正在识别主页", next_allowed_at=None)
-
-
-async def _bind_sources(body, targets):
-    results = []
-    stop_reason = ""
-    for target_id, home in targets:
-        progress_hub.upsert(_BIND_TASK, phase_label="正在识别主页", extra={"active_id": target_id, "active_home": home})
-        outcome = {"target_id": target_id, "home": home, "reason": "", "status": "bound"}
-        try:
-            saved = await _bind_source(body, target_id)
-            outcome["enabled"] = saved["enabled"]
-        except HTTPException as error:
-            reason = str(error.detail)[:400]
-            outcome.update(status="unmatched" if error.status_code in (404, 422) else "blocked", reason=reason)
-            if outcome["status"] == "blocked":
-                stop_reason = reason
-        except Exception:
-            _LOG.exception("识别对标主页异常，目标编号 %s", target_id)
-            stop_reason = "识别暂时不可用，请稍后继续"
-            outcome.update(status="blocked", reason=stop_reason)
-        results.append(outcome)
-        progress_hub.upsert(_BIND_TASK, current=len(results), extra={"results": list(results)})
-        if stop_reason:
-            break
-    status = "failed" if stop_reason else "completed"
-    progress_hub.upsert(_BIND_TASK, status=status, phase=status, error=stop_reason,
-                        phase_label="本轮已暂停" if stop_reason else "本轮识别已结束",
-                        next_allowed_at=None, extra={"active_id": None, "active_home": ""})
+        rows = session.exec(query).all()
+        if not rows or (body.target_ids and len(rows) != len(set(body.target_ids))):
+            raise HTTPException(409, "对标已变更，请刷新后重新选择")
+        for row in rows:
+            if not row.sec_uid and row.source_home:
+                row.sec_uid, row.xsec_token = local_creator(platform, row.source_home)
+            configure_binding(row, readers, body.enable, body.account_id)
+        count = len(rows)
+        session.commit()
+        return {"bound": count}
 
 
 @router.get("/sources.yml")
@@ -193,7 +123,7 @@ def export_sources():
             "author": row.alias or row.nickname,
             "home": f"https://www.douyin.com/user/{row.sec_uid}" if row.platform == "douyin" and row.sec_uid.startswith("MS4w")
             else row.source_home or row.sec_uid,
-            "reader": row.account_id, "interval": row.interval_seconds / 60, "enabled": row.enabled,
+            "reader": row.account_id, "interval": row.interval_seconds / 60, "enabled": row.enabled or row.binding_pending,
         } for row in rows]}
     body = "# reader 是我的账号编号。interval 单位为分钟。\n"
     body += yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
@@ -201,113 +131,81 @@ def export_sources():
                     headers={"Content-Disposition": 'attachment; filename="benchmark-sources.yml"'})
 
 
-def _body(row):
-    platform = PLATFORM_KEYS.get(row.platform, row.platform)
-    if platform not in MONITOR_PLATFORMS:
-        raise HTTPException(422, "平台暂不支持对标监控")
-    home = (douyin_number(row.home) or row.home) if platform == "douyin" else row.home
-    return TargetIn(platform=platform, alias=row.author, url_or_secuid=home,
-                    account_id=row.reader, interval_seconds=max(1, round(row.interval * 60)),
-                    recent_days=3, initial_backfill_count=-1)
-
-
-def _current(session, platform, home, *, lookup_home=True):
-    query = select(MonitorTarget).where(MonitorTarget.target_kind == "creator", MonitorTarget.platform == platform)
-    if lookup_home:
-        query = query.where((MonitorTarget.source_home == home) | (MonitorTarget.sec_uid == home))
-    else:
-        query = query.where(MonitorTarget.sec_uid == home)
-    rows = session.exec(query.limit(2)).all()
-    if len(rows) > 1:
-        raise HTTPException(409, "此主页匹配了多条旧订阅，请先在账号管理中确认")
-    return rows[0] if rows else None
-
-
 @router.post("/sources-import")
-async def import_sources(file: UploadFile = File(...)):
+def import_sources(file: UploadFile = File(...)):
     try:
-        raw = await file.read(262_145)
+        raw = file.file.read(262_145)
         if len(raw) > 262_144:
             raise HTTPException(422, "YML 文件超过 256 KB，请拆分后上传")
         document = SourcesDocument.model_validate(yaml.safe_load(raw.decode("utf-8-sig")))
     except (yaml.YAMLError, ValidationError, UnicodeError, RecursionError):
-        raise HTTPException(422, "请检查 YML 格式。每条填写 platform、home、reader、interval 和 enabled") from None
-
-    prepared = []
-    for index, row in enumerate(document.sources, 1):
-        try:
-            body = _body(row)
-            if row.sec_uid and (body.platform != "douyin" or not douyin_number(body.url_or_secuid) or not body.account_id):
-                raise HTTPException(422, "填写 sec_uid 时请同时提供公开抖音号 home 和抓取账号 reader")
-            waiting = (body.platform == "douyin" and not body.account_id and not row.enabled
-                       and bool(douyin_number(body.url_or_secuid)))
-            with get_session() as session:
-                current = _current(session, body.platform, body.url_or_secuid)
-                if body.account_id:
-                    account = session.get(DouyinAccount, body.account_id)
-                    if not account or account.platform != body.platform or account.status != "active":
-                        raise HTTPException(422, "抓取账号不存在、失效或平台不一致")
-                elif row.enabled or (current and current.account_id) or (not current and not waiting):
-                    raise HTTPException(422, "请填写同平台的抓取账号编号")
-                stable = (
-                    (current.platform, current.sec_uid, current.xsec_token, current.nickname, current.avatar, "")
-                    if current and current.sec_uid else None
-                )
-            # 用原抖音号匹配待绑定记录，已知主页标识时不再请求平台搜索。
-            if row.sec_uid:
-                resolved = ("douyin", row.sec_uid, "", "", "", "")
-            else:
-                resolved = stable or (None if waiting else await resolve_monitor(body))
-            prepared.append((row, body, resolved))
-        except HTTPException as exc:
-            raise HTTPException(exc.status_code, f"第 {index} 条：{exc.detail}") from None
+        raise HTTPException(422, "请检查 YML 格式。每条需填写 platform 和主页或名称，reader 可留空或填写同平台账号编号") from None
 
     added = updated = 0
+    skipped = []
     seen = set()
     with get_session() as session:
         session.execute(text("BEGIN IMMEDIATE"))
-        for index, (row, body, resolved) in enumerate(prepared, 1):
-            key = (body.platform, resolved[1] if resolved else "home:" + body.url_or_secuid)
-            if key in seen:
-                raise HTTPException(422, f"第 {index} 条与文件中其他主页重复")
-            seen.add(key)
+        readers = readers_by_platform(session)
+        for index, row in enumerate(document.sources, 1):
             try:
-                current = _current(session, body.platform, body.url_or_secuid)
-                if row.sec_uid and current and current.sec_uid and current.sec_uid != row.sec_uid:
-                    raise HTTPException(409, "此抖音号与已绑定的主页标识不一致")
-                if resolved:
-                    canonical = _current(session, body.platform, resolved[1], lookup_home=False)
+                platform = PLATFORM_KEYS.get(row.platform, row.platform)
+                if platform not in MONITOR_PLATFORMS:
+                    raise HTTPException(422, "平台暂不支持对标监控")
+                home = (douyin_number(row.home) or row.home) if platform == "douyin" else row.home
+                if not home and not row.author:
+                    raise HTTPException(422, "请填写创作者主页或名称")
+                if row.sec_uid and (platform != "douyin" or not douyin_number(home)):
+                    raise HTTPException(422, "填写 sec_uid 时请同时提供公开抖音号 home")
+                uid, token = local_creator(platform, home)
+                uid = row.sec_uid or uid
+                # 旧清单可能只保留了补主页前的昵称。同名不足以确认身份，既不覆盖也不新增。
+                if not home and session.exec(select(MonitorTarget.id).where(
+                        MonitorTarget.platform == platform, MonitorTarget.target_kind == "creator",
+                        (MonitorTarget.alias == row.author) | (MonitorTarget.nickname == row.author),
+                        (MonitorTarget.source_home != "") | (MonitorTarget.sec_uid != "")
+                ).limit(1)).first():
+                    skipped.append(index)
+                    continue
+                current = find_source(session, platform, home, row.author)
+                if uid:
+                    canonical = find_source(session, platform, uid, lookup_home=False)
+                    if current and current.sec_uid and current.sec_uid != uid:
+                        raise HTTPException(409, "此入口与已绑定的主页标识不一致")
                     if current and canonical and canonical.id != current.id:
-                        raise HTTPException(409, "此抖音号已指向另一条订阅")
+                        raise HTTPException(409, "此主页已指向另一条订阅")
                     current = current or canonical
-                if not body.account_id and current and current.account_id:
-                    raise HTTPException(409, "该订阅已绑定账号，请更新 YML 后再导入")
-                build = None
-                if resolved and (not current or body.account_id):
-                    build = build_monitor(session, body, resolved, exclude_id=current.id if current else None)
-                if current:
-                    current.alias = body.alias
-                    current.source_home = body.url_or_secuid
-                    current.enabled = row.enabled
-                    current.interval_seconds = body.interval_seconds
-                    current.account_id = body.account_id
-                    if resolved and not current.sec_uid:
-                        _, current.sec_uid, current.xsec_token, current.nickname, current.avatar, _ = resolved
-                    session.add(current)
-                    updated += 1
-                else:
-                    if not build:
-                        # 未认证的公开抖音号保留在 source_home，待匹配的主页不进入采集。
-                        build = MonitorTarget(platform=body.platform, source_home=body.url_or_secuid,
-                                              alias=body.alias, interval_seconds=body.interval_seconds,
-                                              recent_days=body.recent_days, initial_backfill_count=body.initial_backfill_count)
-                    build.enabled = row.enabled
-                    session.add(build)
+                # 可以用补齐主页的增量清单完善同名草稿，绝不按名称改写已识别的账号。
+                if not current and home and row.author:
+                    current = find_source(session, platform, "", row.author)
+                if not current:
+                    current = MonitorTarget(platform=platform, enabled=False, initial_backfill_count=-1, recent_days=3)
                     added += 1
+                else:
+                    updated += 1
+                if current.id in seen:
+                    raise HTTPException(422, "与文件中其他主页重复")
+                current.source_home = home
+                if "author" in row.model_fields_set:
+                    current.alias = row.author
+                current.interval_seconds = max(1, round(row.interval * 60))
+                if uid:
+                    current.sec_uid = uid
+                    current.xsec_token = token or current.xsec_token
+                requested = row.enabled
+                if current.id and "enabled" not in row.model_fields_set:
+                    requested = current.enabled or current.binding_pending
+                configure_binding(current, readers, requested, row.reader)
+                session.add(current)
+                session.flush()
+                seen.add(current.id)
             except HTTPException as exc:
                 raise HTTPException(exc.status_code, f"第 {index} 条：{exc.detail}") from None
         session.commit()
-    return {"added": added, "updated": updated}
+    result = {"added": added, "updated": updated}
+    if skipped:
+        result["skipped"] = skipped
+    return result
 
 
 def sample(row):

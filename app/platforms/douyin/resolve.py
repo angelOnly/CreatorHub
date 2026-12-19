@@ -16,8 +16,8 @@ _AWEME_RE = re.compile(r"/(?:video|note|slides)/(\d+)")
 _MODAL_RE = re.compile(r"modal_id=(\d+)")
 
 
-async def resolve_sec_uid(text: str, user_agent: str, *, proxy: str = "") -> Optional[str]:
-    """支持:直接 sec_uid、主页链接 douyin.com/user/xxx、短链 v.douyin.com/xxx。"""
+def parse_creator(text: str) -> Optional[str]:
+    """只从原文提取主页标识，不展开短链。"""
     text = text.strip()
 
     # 已是 sec_uid(MS4w 开头的长串)
@@ -27,7 +27,15 @@ async def resolve_sec_uid(text: str, user_agent: str, *, proxy: str = "") -> Opt
     m = _SEC_UID_RE.search(text) or _USER_PATH_RE.search(text)
     if m:
         return m.group(1)
+    return None
 
+
+async def resolve_sec_uid(text: str, user_agent: str, *, proxy: str = "") -> Optional[str]:
+    """支持:直接 sec_uid、主页链接 douyin.com/user/xxx、短链 v.douyin.com/xxx。"""
+    direct = parse_creator(text)
+    if direct:
+        return direct
+    text = (text or '').strip()
     # 短链:跟随跳转拿到最终 URL
     short = _SHORT_RE.search(text)
     if short:

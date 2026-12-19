@@ -83,8 +83,8 @@ async def resolve_note(text: str, user_agent: str, proxy: str = "") -> Optional[
     return None
 
 
-async def resolve_user(text: str, user_agent: str, proxy: str = "") -> Optional[UserRef]:
-    """支持:user/profile 链接、xhslink 短链、纯 24 位 user_id。"""
+def parse_creator(text: str) -> Optional[UserRef]:
+    """只从原文提取主页标识，不展开短链。"""
     text = text.strip()
     if _BARE_ID_RE.match(text):
         return UserRef(user_id=text)
@@ -92,6 +92,15 @@ async def resolve_user(text: str, user_agent: str, proxy: str = "") -> Optional[
     if m:
         tok, src = _tok(text)
         return UserRef(user_id=m.group(1), xsec_token=tok, xsec_source=src or "pc_search")
+    return None
+
+
+async def resolve_user(text: str, user_agent: str, proxy: str = "") -> Optional[UserRef]:
+    """支持:user/profile 链接、xhslink 短链、纯 24 位 user_id。"""
+    direct = parse_creator(text)
+    if direct:
+        return direct
+    text = (text or '').strip()
     final = await _follow_short(text, user_agent, proxy=proxy)
     if final:
         m = _USER_PATH_RE.search(final)

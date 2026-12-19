@@ -1,7 +1,8 @@
+import {jobResult} from "./jobResult";
 import React, { useEffect, useRef, useState } from "react";
 import { useCardActions, api, useResource, I, Action, Alert, Art, Empty, Mark, Modal, Pager, Tabs, platformName, accountName, time } from "./shared";
 import { effectiveContent, PreviewCard } from "./preview";
-import {openDouyinView} from "./loginView";
+import {openPlatformView} from "./loginView";
 import {DraftHistory} from "./records";
 
 const IMAGE_INPUT = ".png,.jpg,.jpeg,.webp";
@@ -34,7 +35,8 @@ export function DraftShelf({accounts, open, records, create, help}) {
     {actions.feedback}
     <Alert error={error}/>
     {data && <div className="gallery">{data.items.map(row => {
-      const platforms = [...new Set(row.targets.map(id => accounts.find(a => a.id === id)?.platform).filter(Boolean))];
+      const targets = row.targets.map(id => accounts.find(a => a.id === id)).filter(Boolean);
+      const platforms = [...new Set(targets.map(account => account.platform))];
       return <article className="piece draftRow" key={row.id}>
         {actions.card(row)}
         <Art src={row.cover_url} videoUrl={row.video_url} kind={row.type} label={row.type === "video" ? "视频" : "文章"}/>
@@ -44,7 +46,7 @@ export function DraftShelf({accounts, open, records, create, help}) {
           <h2>{row.title || "未命名草稿"}</h2>
           <DraftHistory history={row.publish_history} open={()=>records(row.id)} disabled={actions.managing}/>
           <div className="bottomLine"><div className="stackMarks">
-            {platforms.map(p => <Mark platform={p} key={p}/>)}<span>已选 {row.targets.length} 个账号</span>
+            {platforms.map(p => <Mark platform={p} key={p}/>)}<span>已选 {targets.length} 个账号</span>
           </div><Action className="goEdit" disabled={actions.managing} icon="eye" onClick={() => open(row.id)}>预览与发布</Action></div>
         </div>
       </article>;
@@ -140,8 +142,8 @@ function Confirmation({plan, timeValue, close, changeTime, reload, send, waiting
       </div>)}</div>}
       <Alert error={error}/>
       {plan?.ready && <small>任务在后台执行，可在发布记录查看每个账号的进度。
-        {plan.targets.some(row=>row.platform==="douyin") && (timeValue === null ?
-          "将打开抖音发布窗口，关闭窗口不会取消任务。" : "到时可从发布记录打开抖音窗口处理验证。")}</small>}
+        {timeValue === null ?
+          "将打开发布窗口，跟随当前执行的账号。关闭窗口不会取消任务。" : "到时可从发布记录打开平台页面处理验证。"}</small>}
       <div className="toolbar"><Action className="primary" icon="send" disabled={!plan?.ready || waiting} onClick={send}>
         {waiting ? "正在处理…" : "确认提交"}</Action><Action disabled={waiting} onClick={close}>取消</Action></div>
     </div>
@@ -161,6 +163,7 @@ export function DraftEditor({initial, accounts, accountsLoaded, riskByAccount, g
   const [dirty,setDirty] = useState(false);
   const [ratio,setRatio] = useState(0);
   const [busy,setBusy] = useState(false);
+  const [transfer,setTransfer] = useState("");
   const [error,setError] = useState("");
   const [notice,setNotice] = useState("");
   const [accountEdit,setAccountEdit] = useState(null);
@@ -197,11 +200,24 @@ export function DraftEditor({initial, accounts, accountsLoaded, riskByAccount, g
     try {
       const form = new FormData();
       files.forEach(file => form.append("files",file));
-      const data = await api("/api/drafts/" + draft.id + "/assets", {method:"POST",body:form});
+      setTransfer("正在上传素材…");
+      const data = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/drafts/" + draft.id + "/assets");
+        xhr.responseType = "json";
+        xhr.upload.onprogress = e => {
+          if (e.lengthComputable) setTransfer("正在上传素材 " + Math.floor(100 * e.loaded / e.total) + "%");
+        };
+        xhr.upload.onload = () => setTransfer("已传输，正在处理素材…");
+        xhr.onerror = () => reject(new Error("上传连接中断，请刷新核对草稿"));
+        xhr.onload = () => xhr.status === 202 && xhr.response?.job_id ? resolve(jobResult(xhr, xhr.response))
+          : reject(new Error(xhr.response?.detail || "素材上传失败，请检查草稿"));
+        xhr.send(form);
+      });
       setAssets(previous => ({...previous,...Object.fromEntries(data.items.map(row => [row.id,row]))}));
       update(data.items.map(row => row.id));
     } catch (failure) {setError(failure.message);}
-    finally {lock.current=false;setBusy(false);}
+    finally {lock.current=false;setBusy(false);setTransfer("");}
   }
   async function save() {
     if (!dirty && !hasRemovedTargets) return draft.version;
@@ -236,9 +252,9 @@ export function DraftEditor({initial, accounts, accountsLoaded, riskByAccount, g
     execute(async () => {
       const {body,key}=submission.current;
       let popup, warning = "";
-      if (!body.scheduled_at && plan.targets.some(row=>row.platform==="douyin")) {
-        try {popup = openDouyinView({publish:true});}
-        catch {warning = "弹窗被拦截，可在下方打开抖音页面。";}
+      if (!body.scheduled_at) {
+        try {popup = openPlatformView({publish:true});}
+        catch {warning = "弹窗被拦截，可在下方打开平台页面。";}
       }
       let result;
       try {
@@ -251,9 +267,11 @@ export function DraftEditor({initial, accounts, accountsLoaded, riskByAccount, g
         throw failure;
       }
       if (popup) {
-        const ids = result.tasks.filter(row=>row.platform==="douyin").map(row=>row.id);
-        try {popup.start(ids[0], ids.slice(1));}
-        catch {popup.close(); warning = "请在下方重新打开抖音页面。";}
+        try {
+          const target = result.tasks.length > 1 ? {batch_id:result.batch_id} : {publish_id:result.tasks[0].id};
+          popup.start(target, result.tasks);
+        }
+        catch {popup.close(); warning = "请在下方重新打开平台页面。";}
       }
       setConfirm(false);queued(result, warning);
     }, true);
@@ -347,6 +365,7 @@ export function DraftEditor({initial, accounts, accountsLoaded, riskByAccount, g
         <Action className="primary" icon="send" disabled={busy || !selected.length || verificationPending} onClick={()=>openConfirm(false)}>立即发布 ({selected.length})</Action>
       </div>
     </footer>
+    {transfer && <div role="status" className="studio-editor-error">{transfer}</div>}
     {error && <div className="studio-editor-error"><Alert error={error}/><button type="button" onClick={()=>setError("")}>关闭</button></div>}
     {accountEdit && <AccountOverride account={accountEdit} content={effective} current={overrides[accountEdit.id]} close={()=>setAccountEdit(null)}
       update={override=>editOverride(accountEdit,override)}/>}

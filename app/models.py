@@ -11,6 +11,19 @@ DEFAULT_MONITOR_INTERVAL_SECONDS = 6 * 60 * 60
 MAX_BENCHMARK_VIDEO_SECONDS = 10 * 60
 
 
+class WorkspaceJob(SQLModel, table=True):
+    """每个工作区独立的后台操作和结果，发布仍以 PublishTask 为准。"""
+    id: str = Field(primary_key=True)
+    role: str
+    operation: str
+    status: str = Field(default="queued", index=True)
+    payload: str = ""
+    result: str = ""
+    error: str = ""
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    finished_at: datetime | None = None
+
+
 class AgentRun(SQLModel, table=True):
     """Bounded assistant run; no model credentials or raw provider history."""
     id: str = Field(primary_key=True)
@@ -260,6 +273,8 @@ class MonitorTarget(SQLModel, table=True):
     platform: str = Field(default="douyin", index=True)  # douyin | xhs
     target_kind: str = "creator"   # creator(账号/创作者) | keyword(小红书搜索词)
     keyword: str = ""              # target_kind=keyword 时的搜索词
+    binding_pending: bool = False  # 等待抓取源或主页识别，完成后自动启用
+    rebind_required: bool = False  # 原抓取源已删除，需明确选择新账号后恢复
     source_home: str = ""          # 用户提交的主页入口，供导出后继续编辑
     sec_uid: str = Field(default="", index=True)  # 抖音 sec_uid / 小红书 user_id
     xsec_token: str = ""          # 小红书:打开主页所需令牌(可选,缺失时靠登录态)

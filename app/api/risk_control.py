@@ -398,7 +398,7 @@ async def put_risk_control_config(body: RiskSettingsIn, request: Request):
 
 
 @router.get("/api/risk-control/accounts")
-async def list_risk_control_accounts(platform: str | None = None):
+def list_risk_control_accounts(platform: str | None = None):
     now = datetime.utcnow()
     with get_session() as session:
         query = select(DouyinAccount)

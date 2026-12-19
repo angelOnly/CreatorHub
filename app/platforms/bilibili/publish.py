@@ -772,6 +772,7 @@ async def _publish_bilibili_dynamic_images(
     timeout_seconds: int,
     on_submit=None,
     on_stage=None,
+    on_page=None,
 ) -> Tuple[bool, str, str]:
     """在 `t.bilibili.com` 发布 B 站图文动态。"""
     tags = [t.strip().lstrip("#").rstrip("#") for t in (topics or "").split(",") if t.strip()]
@@ -781,6 +782,8 @@ async def _publish_bilibili_dynamic_images(
 
     ctx = await mgr.open_headed(identity)
     page = await ctx.new_page()
+    if on_page:
+        on_page(page)
     ok, result_url, error = False, "", ""
     submitted = {"clicked": False}
     dyn_resp = {"seen": False, "ok": False, "url": "", "message": ""}
@@ -948,6 +951,7 @@ async def publish_bilibili(
     timeout_seconds: int = 240,
     on_submit: Callable[[], object | Awaitable[object]] | None = None,
     on_stage: Callable[[str], object | Awaitable[object]] | None = None,
+    on_page=None,
     **_unused_kwargs: Any,
 ) -> Tuple[bool, str, str]:
     """发布一条哔哩哔哩视频稿件（支持自定义封面与存草稿）或图文动态，返回 ``(ok, result_url, error)``。"""
@@ -972,7 +976,7 @@ async def publish_bilibili(
             topics=topics,
             timeout_seconds=timeout_seconds,
             on_submit=on_submit,
-            on_stage=on_stage,
+            on_stage=on_stage, on_page=on_page,
         )
 
     opts = dict(bili_options or {})
@@ -1014,6 +1018,8 @@ async def publish_bilibili(
 
     ctx = await mgr.open_headed(identity)
     page = await ctx.new_page()
+    if on_page:
+        on_page(page)
     ok, result_url, error = False, "", ""
     submitted = {"clicked": False, "sent": False}
     preupload_state: Dict[str, str] = {"error": ""}

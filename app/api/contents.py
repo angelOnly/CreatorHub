@@ -127,17 +127,17 @@ async def youtube_media_thumb_proxy(url: str):
 
 
 @router.get("/api/contents")
-async def all_contents(request: Request, limit: int = 100, platform: str | None = None,
-                       target_id: int | None = None, group_name: str = "",
-                       tag: str = "", q: str = "", media_type: str = "",
-                       download_status: str = "", min_like_count: int = 0,
-                       min_comment_count: int = 0, sort: str = "create_desc",
-                       page: int = 1, page_size: int = 10,
-                       paginate: bool = False,
-                       captured_from: datetime | None = None,
-                       captured_before: datetime | None = None,
-                       active_benchmarks: bool = False,
-                       max_video_seconds: Annotated[int | None, Query(ge=1)] = None):
+def all_contents(request: Request, limit: int = 100, platform: str | None = None,
+                 target_id: int | None = None, group_name: str = "",
+                 tag: str = "", q: str = "", media_type: str = "",
+                 download_status: str = "", min_like_count: int = 0,
+                 min_comment_count: int = 0, sort: str = "create_desc",
+                 page: int = 1, page_size: int = 10,
+                 paginate: bool = False,
+                 captured_from: datetime | None = None,
+                 captured_before: datetime | None = None,
+                 active_benchmarks: bool = False,
+                 max_video_seconds: Annotated[int | None, Query(ge=1)] = None):
     """Return monitored works, optionally as a filtered paginated result.
 
     The legacy list response remains the default for older callers.  The web

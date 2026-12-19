@@ -452,15 +452,8 @@ def _extract_creator_from_feed_object(obj: dict[str, Any]) -> tuple[str, str, st
     return username, nickname, avatar
 
 
-async def resolve_channels_creator(
-    text: str, user_agent: str = "", *, proxy: str = "", cfg: Any = None
-) -> ChannelsCreatorResolution:
-    """从创作者标识、主页 URL 或单条视频分享链接中解析视频号创作者 `v2_...@finder` / `sph...`。
-
-    当输入为单条作品链接（如 `weixin.qq.com/sph/...`、`/web/pages/feed`、`/finder-preview/pages/feed`）
-    时，优先检查公开分享预览，若未包含 `finderUsername` 且本机微信通道可用，则通过
-    `ChannelsProtocolClient.fetch_feed_detail` 反查作品作者的 `v2_...@finder`。
-    """
+def parse_creator(text: str) -> ChannelsCreatorResolution:
+    """只解析创作者标识，作品反查交给后台。"""
     text = (text or "").strip()
     if not text:
         return ChannelsCreatorResolution()
@@ -475,7 +468,23 @@ async def resolve_channels_creator(
 
     if ref is None and "/" not in text and not text.isdigit() and _BARE_ID_RE.match(text):
         return ChannelsCreatorResolution(username=text, source_kind="creator")
+    return ChannelsCreatorResolution()
 
+
+async def resolve_channels_creator(
+    text: str, user_agent: str = "", *, proxy: str = "", cfg: Any = None
+) -> ChannelsCreatorResolution:
+    """从创作者标识、主页 URL 或单条视频分享链接中解析视频号创作者 `v2_...@finder` / `sph...`。
+
+    当输入为单条作品链接（如 `weixin.qq.com/sph/...`、`/web/pages/feed`、`/finder-preview/pages/feed`）
+    时，优先检查公开分享预览，若未包含 `finderUsername` 且本机微信通道可用，则通过
+    `ChannelsProtocolClient.fetch_feed_detail` 反查作品作者的 `v2_...@finder`。
+    """
+    direct = parse_creator(text)
+    if direct.username:
+        return direct
+    text = (text or "").strip()
+    ref = parse_channels_url(text)
     if ref is None or ref.kind not in {"share", "feed", "preview_feed", "object"}:
         return ChannelsCreatorResolution()
 

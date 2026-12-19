@@ -340,6 +340,7 @@ async def publish_instagram_browser(
     timeout_seconds: int = 180,
     on_submit: Optional[Callable[[], Any]] = None,
     on_stage: Optional[Callable[[str], Any]] = None,
+    on_page=None,
 ) -> Tuple[bool, str, str]:
     """在账号隔离浏览器上下文内通过 Instagram Web Create 弹窗完成图文/轮播/Reels 发布。"""
     if identity is None:
@@ -459,6 +460,8 @@ async def publish_instagram_browser(
 
     async def _drive(active_page) -> Tuple[bool, str, str]:
         nonlocal submitted
+        if on_page:
+            on_page(active_page)
         active_page.on("response", _on_response)
         try:
             await active_page.goto(INSTAGRAM_HOME_URL, wait_until="domcontentloaded", timeout=45000)
@@ -747,6 +750,7 @@ async def publish_instagram(
     timeout_seconds: int = 180,
     on_submit: Optional[Callable[[], Any]] = None,
     on_stage: Optional[Callable[[str], Any]] = None,
+    on_page=None,
     api_client: Optional[InstagramClient] = None,
 ) -> Tuple[bool, str, str]:
     """Instagram 统一发布入口（`hybrid` / `api` / `browser`，支持自定义封面与浏览器草稿尝试）。"""
@@ -854,5 +858,5 @@ async def publish_instagram(
         headed=headed,
         timeout_seconds=timeout_seconds,
         on_submit=_tracked_browser_submit,
-        on_stage=on_stage,
+        on_stage=on_stage, on_page=on_page,
     )

@@ -165,10 +165,8 @@ async def resolve_rednote_note(
     return None
 
 
-async def resolve_rednote_user(
-    text: str, user_agent: str = "", proxy: str = ""
-) -> Optional[RednoteUserRef]:
-    """Resolve a Rednote profile URL, share text, short link, or bare 24-hex user ID."""
+def parse_creator(text: str) -> Optional[RednoteUserRef]:
+    """只从原文提取主页标识，不展开短链。"""
     raw = str(text or "").strip()
     if not raw:
         return None
@@ -195,7 +193,17 @@ async def resolve_rednote_user(
                 xsec_token=tok,
                 xsec_source=src or "pc_search",
             )
+    return None
 
+
+async def resolve_rednote_user(
+    text: str, user_agent: str = "", proxy: str = ""
+) -> Optional[RednoteUserRef]:
+    """Resolve a Rednote profile URL, share text, short link, or bare 24-hex user ID."""
+    direct = parse_creator(text)
+    if direct:
+        return direct
+    raw = (text or '').strip()
     final = await _follow_short(raw, user_agent, proxy=proxy)
     if final:
         matched = _match_rednote_url(final, _USER_PATH_RE)

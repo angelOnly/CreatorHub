@@ -167,6 +167,7 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
                                 timeout_seconds: int = 180,
                                 force_reauth: bool = False,
                                 status_callback=None,
+                                on_page=None,
                                 ) -> Tuple[bool, str, str]:
     """小红书扫码登录。打开真实窗口让用户扫码,落地登录态。
     返回 (是否成功, storage_state_json, nickname)。
@@ -257,6 +258,8 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
         await page.goto(
             "https://www.xiaohongshu.com/",
             wait_until="domcontentloaded", timeout=60000)
+        if on_page:
+            on_page(page)
         security_verification_seen = _is_xhs_security_verification_url(page.url)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0, timeout_seconds)
@@ -274,6 +277,8 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
                 _LOG.info("XHS device verification detected: %s", page.url)
                 await report_status(str(page.url or ""))
             active_page = usable_page(page)
+            if on_page and active_page is not None:
+                on_page(active_page)
             active_url = str(getattr(active_page, "url", "") or "")
             # Device verification is an explicit platform decision.  Keep the
             # visible page available for the account owner, but never navigate
@@ -368,6 +373,7 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
 async def interactive_xhs_creator_login(mgr: BrowserManager, identity: Identity,
                                         timeout_seconds: int = 180,
                                         force_reauth: bool = False,
+                                        on_page=None,
                                         ) -> Tuple[bool, str, str]:
     """小红书「创作服务平台」登录(发布/已发布列表用)。打开 creator.xiaohongshu.com/login
     扫码,落地含创作者会话的登录态。返回 (是否成功, storage_state_json, nickname)。
@@ -394,6 +400,8 @@ async def interactive_xhs_creator_login(mgr: BrowserManager, identity: Identity,
         await page.goto(
             "https://creator.xiaohongshu.com/login",
             wait_until="commit", timeout=60000)
+        if on_page:
+            on_page(page)
         await _focus(page)
         init_ws = await _xhs_web_session(ctx)
         deadline = asyncio.get_running_loop().time() + max(0, timeout_seconds)

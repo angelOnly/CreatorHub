@@ -359,6 +359,7 @@ async def publish_youtube(
     headed: bool = True,
     on_submit: Optional[Callable[[], Any]] = None,
     on_stage: Optional[Callable[[str], Any]] = None,
+    on_page=None,
     upload_timeout_seconds: int = 180,
 ) -> Tuple[bool, str, str]:
     """在账号隔离浏览器中通过 YouTube Studio 上传并发布视频 / Shorts（支持自定义缩略图与自动存 Studio 草稿）。
@@ -410,6 +411,8 @@ async def publish_youtube(
 
     from ...browser.youtube_fetcher import open_youtube_page
     async with open_youtube_page(mgr, identity, headed=headed) as page:
+        if on_page:
+            on_page(page)
         await _notify_stage(on_stage, "正在进入 YouTube Studio 上传界面...")
 
         # 1) 如指定多频道上下文，先切频道

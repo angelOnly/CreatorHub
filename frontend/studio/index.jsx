@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { ResearchPanel } from "../research";
 import { DraftEditor, DraftShelf } from "./drafts";
 import { Accounts, Login, Sources, Works } from "./library";
+import { Jobs } from "./Jobs";
 import { Records } from "./records";
 import { StudioSettings } from "./settings";
 import {api, useResource, I, Action, Alert, Modal, Tabs} from "./shared";
@@ -66,6 +67,18 @@ function Studio({user}) {
   const [sourceRev,setSourceRev] = useState(0);
   const [login,setLogin] = useState(null);
   const [startSource,setStartSource] = useState(false);
+  const [jobs,setJobs] = useState(false);
+  const [taskNotice,setTaskNotice] = useState("");
+  useEffect(() => {
+    let timer;
+    const changed = event => {
+      clearTimeout(timer);
+      setTaskNotice(event.detail ? "已加入后台，可切换页面。查看后台任务" : "");
+      timer = setTimeout(() => setTaskNotice(""), 5000);
+    };
+    window.addEventListener("creatorhub:job", changed);
+    return () => { clearTimeout(timer); window.removeEventListener("creatorhub:job", changed); };
+  }, []);
   const [help,setHelp] = useState(false);
   const [benchFilter,setBenchFilter] = useState("");
   const [ownFilter,setOwnFilter] = useState("");
@@ -88,6 +101,12 @@ function Studio({user}) {
   const refreshRisk = useCallback(()=>setAccountRev(n=>n+1),[]);
   const refreshSources = useCallback(()=>setSourceRev(n=>n+1),[]);
   const loginSaved = useCallback(()=>{setLogin(null);refreshRisk();},[refreshRisk]);
+  function accountDeleted(id) {
+    // 删除已确认，先从共用列表移除，避免刷新期间仍能选中这个账号。
+    accounts.replace(accountRows.filter(row=>row.id !== id));
+    refreshRisk();
+    refreshSources();
+  }
   useEffect(()=>{
     window.addEventListener("focus",refreshRisk);
     return ()=>window.removeEventListener("focus",refreshRisk);
@@ -150,12 +169,15 @@ function Studio({user}) {
         <details className="studio-menu"><summary id="identity" aria-label={user.name + "的工作台菜单"}>{user.name} <I name="user"/></summary>
           <div className="studio-menu-content">
             <Action onClick={event=>{event.currentTarget.closest("details").open=false;go("settings");}}>设置</Action>
+            <Action onClick={event=>{event.currentTarget.closest("details").open=false;setJobs(true);}}>后台任务</Action>
             <Action onClick={()=>setHelp(true)}>接入说明</Action>
             {user.id === 1 && <Action onClick={()=>setAddingUser(true)}>添加用户</Action>}
             <Action onClick={()=>logout().catch(err=>setFailure(err.message))}>退出登录</Action></div>
         </details>
       </div>
     </header>
+    {jobs && <Jobs close={()=>setJobs(false)}/>}
+    {taskNotice && <button className="studio-notice" onClick={()=>setJobs(true)}>{taskNotice}</button>}
     {notice.message && <p className="studio-notice" role="status">{notice.message}</p>}
     {here.draft ? (detail.data ? <DraftEditor key={here.draft} initial={detail.data} accounts={accountRows}
       accountsLoaded={!!accounts.data} riskByAccount={riskByAccount}
@@ -181,7 +203,7 @@ function Studio({user}) {
         {(here.route==="research" || here.route==="topics") && <ResearchPanel section={here.route==="topics" ? "library" : "generate"}
           openSettings={()=>go("settings")}/>}
         {here.route==="accounts" && <Accounts rows={accountRows} works={id=>{setOwnFilter(String(id));go("own-works");}}
-          benchmarks={()=>go("sources")} login={setLogin} riskByAccount={riskByAccount} refreshRisk={refreshRisk}/>}
+          benchmarks={()=>go("sources")} login={setLogin} riskByAccount={riskByAccount} refreshRisk={refreshRisk} onDeleted={accountDeleted}/>}
         {here.route==="own-works" && <Works own accounts={accountRows} sources={sourceRows} filter={ownFilter} setFilter={setOwnFilter}/>}
         {here.route==="position" && <Profile/>}
         {here.route==="settings" && <StudioSettings dirtyChanged={markSettingsDirty}/>}

@@ -676,7 +676,7 @@ async def publish_xhs_browser(
         cover_path: str = "",
         save_as_draft: bool = False,
         on_submit: Any = None,
-        on_stage: Any = None) -> XhsWriteOutcome:
+        on_stage: Any = None, on_page=None) -> XhsWriteOutcome:
     """Submit one note (or save to creator draft box) once; never retry after submission."""
     try:
         paths = validate_publish_files(media_type, files)
@@ -704,6 +704,8 @@ async def publish_xhs_browser(
         await _notify_stage(on_stage, "正在打开小红书发布页并上传媒体…")
         async with mgr.visible_page(
                 identity, url=_publish_url(media_type)) as page:
+            if on_page:
+                on_page(page)
             if "login" in page.url or "passport" in page.url:
                 return XhsWriteOutcome("failed", error="logged_out:创作平台未登录")
 

@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from datetime import datetime, timezone
+from time import monotonic_ns
 
 from app import runtime
 from app.db import get_session
@@ -9,24 +10,27 @@ from app.models import MonitorTarget
 from app.progress_hub import progress_hub
 from app.services.login_sessions import has_active_open_browser
 
-_KEY = "studio_benchmark_collection"
+_PREFIX = "studio_benchmark_collection:"
 _LOG = logging.getLogger(__name__)
 
 
 def collection_status():
-    row = progress_hub.get(_KEY)
-    if not row:
+    # 页面查最近一批，后台任务始终按自己提交时的完整编号读取。
+    batches = progress_hub.active_by_prefix(_PREFIX)
+    if not batches:
         return None
-    return {**row["extra"], "status": row["status"], "current": row["current"],
+    row = batches[max(batches)]
+    return {**row["extra"], "task_key": row["task_key"], "status": row["status"], "current": row["current"],
             "total": row["total"], "next_allowed_at": row["next_allowed_at"]}
 
 
 def start_collection(engine, targets):
-    progress_hub.upsert(_KEY, category="monitor_scan", title="采集对标作品",
+    key = f"{_PREFIX}{monotonic_ns():020d}"
+    progress_hub.upsert(key, category="monitor_scan", title="采集对标作品",
                         source_tab="monitors", status="running", phase="scanning",
                         phase_label="正在采集对标作品", current=0, total=len(targets),
                         extra={"active_id": None, "target_ids": targets, "results": []})
-    job = asyncio.create_task(_collect(engine, targets))
+    job = asyncio.create_task(_collect(engine, targets, key))
     runtime._background_tasks.add(job)
     job.add_done_callback(runtime._background_tasks.discard)
     return collection_status()
@@ -48,21 +52,21 @@ async def _read_target(engine, target_id):
     return await engine.scan_target(target_id)
 
 
-async def _collect(engine, targets):
+async def _collect(engine, targets, key):
     results = []
     state = "completed"
     try:
         for target_id in targets:
-            progress_hub.upsert(_KEY, next_allowed_at=None, extra={"active_id": target_id})
+            progress_hub.upsert(key, next_allowed_at=None, extra={"active_id": target_id})
             try:
                 result = await _read_target(engine, target_id)
                 # 只等待项目自身的最小读取间隔。平台验证、冷却和网络异常仍由原风控处理。
                 local_deadline = result.get("next_allowed_at")
                 if result.get("signal") == "kind_gap" and local_deadline:
                     deadline = datetime.fromisoformat(local_deadline).replace(tzinfo=timezone.utc)
-                    progress_hub.upsert(_KEY, immediate=True, next_allowed_at=deadline.isoformat())
+                    progress_hub.upsert(key, immediate=True, next_allowed_at=deadline.isoformat())
                     await asyncio.sleep(max(0, (deadline - datetime.now(timezone.utc)).total_seconds()))
-                    progress_hub.upsert(_KEY, next_allowed_at=None)
+                    progress_hub.upsert(key, next_allowed_at=None)
                     result = await _read_target(engine, target_id)
             except asyncio.CancelledError:
                 raise
@@ -88,11 +92,11 @@ async def _collect(engine, targets):
                             "screening_note": result.get("screening_note", ""),
                             "new": result.get("new") or 0, "signal": result.get("signal"),
                             "next_allowed_at": result.get("next_allowed_at")})
-            progress_hub.upsert(_KEY, current=len(results), extra={"results": list(results)})
+            progress_hub.upsert(key, current=len(results), extra={"results": list(results)})
     except asyncio.CancelledError:
         state = "canceled"
         raise
     finally:
-        progress_hub.upsert(_KEY, immediate=True, status=state, phase=state,
+        progress_hub.upsert(key, immediate=True, status=state, phase=state,
                             phase_label="本轮采集已结束" if state == "completed" else "采集已取消",
                             next_allowed_at=None, extra={"active_id": None})

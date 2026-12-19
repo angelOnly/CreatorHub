@@ -73,6 +73,7 @@ class MonitorEngine(
         self._scan_sem = asyncio.Semaphore(max(1, cfg.engine.scan_concurrency))
         # 同一时刻最多并发活跃的账号数(错峰,降低"多号同时活跃"特征)
         self._active_sem = asyncio.Semaphore(max(1, cfg.engine.active_accounts))
+        self._last_first_scan: dict[int, int] = {}
         self._inflight: set = set()           # 正在抓取的目标,避免同目标并发
         self._publish_sem = asyncio.Semaphore(1)      # 有头浏览器发布串行(防止多窗抢焦点)
         self._api_publish_sem = asyncio.Semaphore(3)  # 纯 API 发布独立并发通道
@@ -80,6 +81,7 @@ class MonitorEngine(
         self._publish_stages: dict[int, str] = {}
         self._publish_wakeup = asyncio.Event()
         self._publish_worker_task: Optional[asyncio.Task] = None
+        self._binding_task: Optional[asyncio.Task] = None
         self._commenting: set[int] = set()         # 正在执行的评论任务 id
         self._actioning: set[int] = set()           # 正在执行的写操作任务 id
         self._collection_tasks: dict[int, asyncio.Task] = {}  # 一次性关键词采集
@@ -169,6 +171,8 @@ class MonitorEngine(
         if self._task is None:
             self._running = True
             self._publish_worker_task = asyncio.create_task(self._publish_loop())
+            from app.services.source_binding import binding_loop
+            self._binding_task = asyncio.create_task(binding_loop())
             self._task = asyncio.create_task(self._loop())
             log.info("监控引擎已启动")
 
@@ -238,6 +242,10 @@ class MonitorEngine(
 
     async def stop(self):
         self._running = False
+        if self._binding_task:
+            self._binding_task.cancel()
+            await asyncio.gather(self._binding_task, return_exceptions=True)
+            self._binding_task = None
         if self._task:
             task = self._task
             task.cancel()

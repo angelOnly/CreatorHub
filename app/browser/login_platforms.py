@@ -102,12 +102,13 @@ async def interactive_login(mgr: BrowserManager, identity: Identity,
 
 async def interactive_creator_login(mgr: BrowserManager, identity: Identity,
                                     timeout_seconds: int = 180,
-                                    force_reauth: bool = False):
+                                    force_reauth: bool = False, on_page=None):
     """创作中心登录。返回 (ok, storage_state_json, nickname)。"""
     return await interactive_login(
         mgr, identity, timeout_seconds,
         start_url="https://creator.douyin.com/",
         force_reauth=force_reauth,
+        on_page=on_page,
     )
 
 
@@ -177,6 +178,7 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
                                timeout_seconds: int = 180,
                                start_url: str = _KS_HOME_URL,
                                force_reauth: bool = False,
+                               on_page=None,
                                ) -> Tuple[bool, str, str]:
     """快手扫码登录。打开真实窗口让用户扫码,落地登录态。
     返回 (是否成功, storage_state_json, nickname)。
@@ -193,6 +195,8 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
     state_json = ""
     try:
         await page.goto(start_url, wait_until="domcontentloaded", timeout=30000)
+        if on_page:
+            on_page(page)
         await _focus(page)
         # 新版按钮是 ``span[role=button].sidebar-login-button``，文案被拆成
         # “立即”+“登录”，旧的 text=登录 / [class*=login] 会点不中或点到容器。
@@ -226,6 +230,7 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
 async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
                                        timeout_seconds: int = 180,
                                        force_reauth: bool = False,
+                                       on_page=None,
                                        ) -> Tuple[bool, str, str]:
     """快手「创作者服务平台」登录(cp.kuaishou.com,发布用)。扫码后落地含创作者会话的登录态。
     返回 (是否成功, storage_state_json, nickname)。登录成功标志:出现 cp.api_st/api_ph。"""
@@ -241,6 +246,8 @@ async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
     try:
         await page.goto("https://cp.kuaishou.com/", wait_until="domcontentloaded",
                         timeout=30000)
+        if on_page:
+            on_page(page)
         await _focus(page)
         await _click_ks_login_button(page, _KS_CREATOR_LOGIN_BUTTONS)
         waited = 0
@@ -276,7 +283,7 @@ async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
 
 async def interactive_tiktok_login(
         mgr: BrowserManager, identity: Identity, timeout_seconds: int = 300,
-        force_reauth: bool = False) -> Tuple[bool, str, str]:
+        force_reauth: bool = False, on_page=None) -> Tuple[bool, str, str]:
     """TikTok Web visible login using the hydrated app context as authority."""
     ctx = await mgr.open_headed(identity)
     if force_reauth:
@@ -287,6 +294,8 @@ async def interactive_tiktok_login(
     logged, nickname, state_json = False, "", ""
     try:
         await page.goto("https://www.tiktok.com/", wait_until="domcontentloaded", timeout=30000)
+        if on_page:
+            on_page(page)
         await _focus(page)
         await human_click_first(
             page,
@@ -384,6 +393,7 @@ def _channels_login_ready(cookie_names, auth_verified: bool, on_platform: bool) 
 async def interactive_channels_login(mgr: BrowserManager, identity: Identity,
                                      timeout_seconds: int = 180,
                                      force_reauth: bool = False,
+                                     on_page=None,
                                      ) -> Tuple[bool, str, str]:
     """视频号扫码登录。打开视频号助手登录页让用户用微信扫码,落地登录态。
     返回 (是否成功, storage_state_json, nickname)。
@@ -415,6 +425,8 @@ async def interactive_channels_login(mgr: BrowserManager, identity: Identity,
     try:
         await page.goto("https://channels.weixin.qq.com/login.html",
                         wait_until="domcontentloaded", timeout=30000)
+        if on_page:
+            on_page(page)
         await _focus(page)
         waited = 0
         stable_cookie_hits = 0
@@ -478,6 +490,7 @@ async def interactive_bilibili_login(
     identity: Identity,
     timeout_seconds: int = 240,
     force_reauth: bool = False,
+    on_page=None,
 ) -> Tuple[bool, str, str]:
     """哔哩哔哩扫码/网页登录。主站、创作中心与私信共享 `.bilibili.com` 顶域登录态。
 
@@ -513,6 +526,8 @@ async def interactive_bilibili_login(
             wait_until="domcontentloaded",
             timeout=40000,
         )
+        if on_page:
+            on_page(page)
         await _focus(page)
         waited = 0.0
         verified_cookie_sig = ""
@@ -624,6 +639,7 @@ async def interactive_instagram_login(
     identity: Identity,
     timeout_seconds: int = 240,
     force_reauth: bool = False,
+    on_page=None,
 ) -> Tuple[bool, str, str]:
     """Instagram 网页端登录（在账号专属隔离 Profile 内完成密码 / 2FA / 安全挑战验证）。
 
@@ -644,6 +660,8 @@ async def interactive_instagram_login(
             wait_until="domcontentloaded",
             timeout=45000,
         )
+        if on_page:
+            on_page(page)
         await _focus(page)
         waited = 0.0
         stable_hits = 0
@@ -738,6 +756,7 @@ async def interactive_twitter_login(
     identity: Identity,
     timeout_seconds: int = 300,
     force_reauth: bool = False,
+    on_page=None,
 ) -> Tuple[bool, str, str]:
     """X (Twitter) 独立浏览器登录（支持用户名/密码、TOTP 二步验证与人工挑战解锁）。
 
@@ -757,6 +776,8 @@ async def interactive_twitter_login(
             wait_until="domcontentloaded",
             timeout=45000,
         )
+        if on_page:
+            on_page(page)
         await _focus(page)
         waited = 0.0
         stable_hits = 0
@@ -848,6 +869,7 @@ async def interactive_facebook_login(
     identity: Identity,
     timeout_seconds: int = 300,
     force_reauth: bool = False,
+    on_page=None,
 ) -> Tuple[bool, str, str]:
     """Facebook 独立隔离浏览器登录（支持账号密码、2FA 动态口令与人工检查点验证）。
 
@@ -867,6 +889,8 @@ async def interactive_facebook_login(
             wait_until="domcontentloaded",
             timeout=45000,
         )
+        if on_page:
+            on_page(page)
         await _focus(page)
         waited = 0.0
         stable_hits = 0
@@ -957,6 +981,7 @@ async def interactive_youtube_login(
     identity: Identity,
     timeout_seconds: int = 300,
     force_reauth: bool = False,
+    on_page=None,
 ) -> Tuple[bool, str, str]:
     """YouTube 独立隔离浏览器登录（支持 Google 账号密码、2FA 动态口令、Passkey 与多频道选择）。
 
@@ -979,6 +1004,8 @@ async def interactive_youtube_login(
             wait_until="domcontentloaded",
             timeout=45000,
         )
+        if on_page:
+            on_page(page)
         await _focus(page)
         # 若首页未登录，自动引导点击登录按钮进入 Google ServiceLogin
         await human_click_first(

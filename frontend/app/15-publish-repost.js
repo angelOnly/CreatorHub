@@ -1174,7 +1174,7 @@ async function runPublish(id, closeOpenBrowser = false) {
   let res = null;
   await withBusy(btn, "启动中", async () => {
     try {
-      const qs = `?async_mode=true${closeOpenBrowser ? "&close_open_browser=true" : ""}`;
+      const qs = closeOpenBrowser ? "?close_open_browser=true" : "";
       res = await api("/api/publish/" + id + "/run-now" + qs, { method: "POST" });
       if (!res?.ok && res?.blocked_by === "open_browser" && !closeOpenBrowser) {
         return;

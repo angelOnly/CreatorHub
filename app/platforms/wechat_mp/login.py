@@ -8,7 +8,7 @@ from app.browser.login_platforms import _close_login_context
 from app.browser.storage_state import capture_context_storage_state
 
 
-async def interactive_wechat_mp_login(mgr, identity, timeout_seconds=600, force_reauth=False):
+async def interactive_wechat_mp_login(mgr, identity, timeout_seconds=600, force_reauth=False, on_page=None):
     ctx = await mgr.open_headed(identity)
     if force_reauth:
         await ctx.clear_cookies()
@@ -16,6 +16,8 @@ async def interactive_wechat_mp_login(mgr, identity, timeout_seconds=600, force_
     await _focus(page)
     try:
         await page.goto('https://mp.weixin.qq.com/', wait_until='domcontentloaded', timeout=45000)
+        if on_page:
+            on_page(page)
         await _focus(page)
         scan = page.get_by_text('扫码登录', exact=True).first
         if await scan.count() and await scan.is_visible():

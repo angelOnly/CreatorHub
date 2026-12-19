@@ -17,7 +17,7 @@ from app.account_merge import (
 )
 from app.browser import BrowserManager
 from app.channels_settings import load_persisted_channels_settings
-from app.db import get_session, init_db
+from app.db import get_session, connect_db
 from app.engine import MonitorEngine
 from app.engine_settings import load_persisted_engine_settings
 from app.event_center import dispatch_pending
@@ -35,40 +35,26 @@ from app.services import watch_records as watch_records_service
 log = logging.getLogger("creatorhub.startup")
 
 
+def reload_workspace_settings() -> list[str]:
+    """各进程按相同顺序读取，风控设置中也有共享调度字段。"""
+    loaded = []
+    if load_persisted_engine_settings(app_runtime.cfg):
+        loaded.append("engine")
+    if load_persisted_risk_settings(app_runtime.cfg):
+        loaded.append("risk")
+    return loaded
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     log_dir = configure_logging(app_runtime.cfg)
     startup_notes: list[str] = []
-    loaded_overrides: list[str] = []
 
     try:
         progress_hub.bind_loop(asyncio.get_running_loop())
-        init_db(app_runtime.cfg.db_path)
-        from app.agent.runtime import recover_interrupted, shutdown as shutdown_agent
+        connect_db(app_runtime.cfg.db_path)
+        from app.agent.runtime import recover_interrupted
         recover_interrupted()
-        from app.agent import research_runtime
-        from app.agent.research_config import seed_research_model
-        try:
-            seed_research_model()
-        except ValueError:
-            log.warning("选题模型预置未完成，请检查设置中的模型通道")
-        research_runtime.recover()
-        try:
-            from app.transcript.pipeline import recover_interrupted_transcripts
-            recovered_tr = recover_interrupted_transcripts()
-            if recovered_tr:
-                startup_notes.append(f"恢复中断文案提取={recovered_tr}")
-        except Exception as e:
-            log.warning("文案提取中断任务恢复跳过(不影响启动): %r", e)
-
-        try:
-            from app.remix.pipeline import recover_interrupted_remix_jobs
-            recovered_rx = recover_interrupted_remix_jobs()
-            if recovered_rx:
-                startup_notes.append(f"恢复中断视频二创={recovered_rx}")
-        except Exception as e:
-            log.warning("视频二创中断任务恢复跳过(不影响启动): %r", e)
-
         try:
             with get_session() as session:
                 merged_accounts = reconcile_platform_accounts(session)
@@ -84,10 +70,7 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             log.warning("账号去重或残留目录清理失败(不影响启动): %r", e)
 
-        if load_persisted_engine_settings(app_runtime.cfg):
-            loaded_overrides.append("engine")
-        if load_persisted_risk_settings(app_runtime.cfg):
-            loaded_overrides.append("risk")
+        loaded_overrides = reload_workspace_settings()
 
         app_runtime.channels_bridge.configure_data_dir(Path(app_runtime.cfg.db_path).resolve().parent)
         channels_proxy_dir = Path(app_runtime.cfg.db_path).resolve().parent
@@ -225,8 +208,6 @@ async def lifespan(app: FastAPI):
         try:
             from app.agent.runtime import shutdown as shutdown_agent
             await shutdown_agent()
-            from app.agent import research_runtime
-            await research_runtime.shutdown()
         except Exception:
             pass
         if app_runtime._webhook_delivery_task:
@@ -240,8 +221,6 @@ async def lifespan(app: FastAPI):
             for pool in (
                 app_runtime._share_download_tasks.values(),
                 app_runtime._matrix_batch_tasks.values(),
-                app_runtime._transcript_tasks.values(),
-                app_runtime._remix_tasks.values(),
                 list(app_runtime._background_tasks),
             )
             for task in pool
@@ -264,3 +243,43 @@ async def lifespan(app: FastAPI):
         progress_hub.shutdown()
         log.info("服务已安全退出")
         shutdown_logging()
+
+
+@asynccontextmanager
+async def content_lifespan(app):
+    """内容任务单独恢复，浏览器重启不能中断转写或研究。"""
+    from app.agent import research_runtime
+    from app.agent.research_config import seed_research_model
+    from app.transcript.pipeline import recover_interrupted_transcripts
+    from app.remix.pipeline import recover_interrupted_remix_jobs
+    connect_db(app_runtime.cfg.db_path)
+    reload_workspace_settings()
+    progress_hub.bind_loop(asyncio.get_running_loop())
+    try:
+        seed_research_model()
+    except ValueError:
+        log.warning("请检查选题模型通道配置")
+    research_runtime.recover()
+    recover_interrupted_transcripts()
+    recover_interrupted_remix_jobs()
+
+    async def prepare():
+        from app.services.benchmark_preparation import prepare_benchmarks
+        while True:
+            try:
+                prepare_benchmarks()
+            except Exception:
+                log.exception("对标转写准备失败，下轮继续检查")
+            await asyncio.sleep(60)
+
+    preparation = asyncio.create_task(prepare())
+    try:
+        yield
+    finally:
+        await research_runtime.shutdown()
+        tasks = [preparation, *app_runtime._transcript_tasks.values(), *app_runtime._remix_tasks.values(),
+                 *app_runtime._background_tasks]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        progress_hub.shutdown()

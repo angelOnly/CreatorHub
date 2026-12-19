@@ -474,6 +474,7 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
                            cover_path: str = "", save_as_draft: bool = False,
                            on_submit: Callable[[], object | Awaitable[object]] | None = None,
                            on_stage: Callable[[str], object | Awaitable[object]] | None = None,
+                           on_page=None,
                            ) -> Tuple[bool, str, str]:
     """发布一条视频号作品（支持自定义视频封面与保存草稿）。返回 (ok, result_url, error)。
     location:可选,视频号位置 POI(best-effort,设不上不影响发布)。
@@ -489,6 +490,8 @@ async def publish_channels(mgr: BrowserManager, identity: Identity,
 
     ctx = await mgr.open_headed(identity)
     page = await ctx.new_page()
+    if on_page:
+        on_page(page)
     ok, result_url, error = False, "", ""
     submitted = {"clicked": False}
     channels_state = {

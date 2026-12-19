@@ -9,7 +9,6 @@ import asyncio
 import json
 
 from sqlmodel import select
-import inspect
 
 from app.account_lifecycle import AccountUnavailableError
 from app.db import get_session
@@ -23,6 +22,7 @@ from app.engine.monitor_helpers import (
 )
 from app.models import ContentRecord, DouyinAccount, NotificationChannel, PublishTask
 from app.notifier import notify_all
+from app.services.login_view import publish_pages
 from app.services.login_sessions import (
     close_open_browser_for_account,
     has_active_open_browser,
@@ -705,20 +705,12 @@ class PublishJobMixin:
                     task_id, False, "",
                     "该账号未完成抖音「创作者登录」,请先在账号页点「创作者登录」",
                     platform="douyin")
-            from app.services.login_view import publish_pages
-
-            def show_page(page):
-                publish_pages[task_id] = page
-
-            try:
-                return await self._run_browser_publish(
-                    task_id, "douyin", publish_douyin,
-                    self.browser, identity, state, media_type, title, desc, files,
-                    topics=topics, visibility=visibility, on_page=show_page,
-                    allow_save=allow_save, cover_path=cover_path,
-                    save_as_draft=save_to_platform_draft, headed=True)
-            finally:
-                publish_pages.pop(task_id, None)
+            return await self._run_browser_publish(
+                task_id, "douyin", publish_douyin,
+                self.browser, identity, state, media_type, title, desc, files,
+                topics=topics, visibility=visibility,
+                allow_save=allow_save, cover_path=cover_path,
+                save_as_draft=save_to_platform_draft, headed=True)
 
         if platform == "tiktok":
             if not state:
@@ -862,15 +854,10 @@ class PublishJobMixin:
                  "bilibili": "哔哩哔哩", "rednote": "海外小红书", "instagram": "Instagram",
                  "twitter": "Twitter", "facebook": "Facebook", "youtube": "YouTube",
                  "xhs": "小红书", "wechat_mp": "微信公众号", "sohu": "搜狐号"}.get(platform, platform)
-        call_kwargs = dict(kwargs)
-        try:
-            params = inspect.signature(publish_fn).parameters
-            if "on_stage" in params or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-            ):
-                call_kwargs["on_stage"] = lambda msg: self._set_publish_stage(task_id, msg)
-        except Exception:
-            pass
+        # 各平台只交出本任务正在操作的页面，结束时统一释放引用。
+        def show_page(page):
+            publish_pages[task_id] = page
+
         default_channel = "api" if channel in {"api", "hybrid"} else "browser"
         try:
             ok, url, err = await publish_fn(
@@ -880,7 +867,9 @@ class PublishJobMixin:
                     task_id,
                     channel=(ch if ch in {"api", "browser"} else default_channel),
                 )),
-                **call_kwargs,
+                on_page=show_page,
+                on_stage=lambda msg: self._set_publish_stage(task_id, msg),
+                **kwargs,
             )
         except asyncio.CancelledError:
             msg = cancel_message or f"write_uncertain:{pname} 发布已中断，结果需到平台核对"
@@ -890,6 +879,7 @@ class PublishJobMixin:
             log.exception("发布任务 #%s(%s) 执行异常", task_id, platform)
             ok, url, err = False, "", f"发布异常: {e!r}"
         finally:
+            publish_pages.pop(task_id, None)
             self._set_publish_stage(task_id, "")
         return await self._finish_publish(task_id, ok, url, err, platform=platform)
 

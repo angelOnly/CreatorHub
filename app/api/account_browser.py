@@ -10,6 +10,7 @@ import logging
 from fastapi import APIRouter, HTTPException
 
 from app import runtime as app_runtime
+from app.browser.platform_urls import platform_url_allowed
 from app.browser.douyin_auth import douyin_login_prompt_visible
 from app.db import get_session
 from app.models import DouyinAccount
@@ -22,44 +23,7 @@ router = APIRouter()
 log = logging.getLogger("creatorhub.browser")
 
 
-_PLATFORM_HOST = {"douyin": "douyin.com", "xhs": "xiaohongshu.com",
-                  "toutiao": "toutiao.com", "sohu": "sohu.com", "qq_content": "om.qq.com",
-                  "wechat_mp": "mp.weixin.qq.com",
-                  "rednote": "rednote.com",
-                  "kuaishou": "kuaishou.com", "shipinhao": "weixin.qq.com",
-                  "tiktok": "tiktok.com", "bilibili": "bilibili.com",
-                  "instagram": "instagram.com", "twitter": "x.com",
-                  "facebook": "facebook.com", "youtube": "youtube.com"}
-
-
 _XHS_USER_ME_API = "/api/sns/web/v2/user/me"
-
-
-def _platform_url_allowed(platform: str, value: str) -> bool:
-    expected = _PLATFORM_HOST.get(platform, "").casefold()
-    try:
-        parsed = urlsplit(str(value or "").strip())
-        host = (parsed.hostname or "").casefold()
-    except (TypeError, ValueError):
-        return False
-    if parsed.scheme not in {"http", "https"} or not expected:
-        return False
-    if platform == "twitter":
-        return any(
-            host == d or host.endswith("." + d)
-            for d in ("x.com", "twitter.com")
-        )
-    if platform == "facebook":
-        return any(
-            host == d or host.endswith("." + d)
-            for d in ("facebook.com", "fb.watch", "fb.me", "fb.com")
-        )
-    if platform == "youtube":
-        return any(
-            host == d or host.endswith("." + d)
-            for d in ("youtube.com", "youtu.be", "studio.youtube.com")
-        )
-    return bool(host == expected or host.endswith("." + expected))
 
 
 def _xhs_open_auth_response_handler(evidence: dict):
@@ -254,7 +218,7 @@ async def open_account_browser(
             and has_creator_login else "read"
         )
         states = [acc.storage_state or "", acc.creator_storage_state or ""]
-    home = {"toutiao": "https://mp.toutiao.com/", "sohu": "https://mp.sohu.com/",
+    home = {"weibo": "https://weibo.com/", "toutiao": "https://mp.toutiao.com/", "sohu": "https://mp.sohu.com/",
             "qq_content": "https://om.qq.com/", "wechat_mp": "https://mp.weixin.qq.com/",
             "xhs": ("https://creator.xiaohongshu.com/"
                      if open_scope == "creator"
@@ -275,7 +239,7 @@ async def open_account_browser(
                 platform, "https://www.douyin.com/")
     # 传了 url 且属于本平台域名 -> 停在该地址(否则回首页,防被当跳转开任意站)
     tgt = (url or "").strip()
-    if _platform_url_allowed(platform, tgt):
+    if platform_url_allowed(platform, tgt):
         home = tgt
         if platform == "xhs":
             try:

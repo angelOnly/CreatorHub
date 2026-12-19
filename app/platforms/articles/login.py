@@ -31,7 +31,7 @@ async def _dashboard_visible(page, platform):
     return False
 
 
-async def interactive_article_login(mgr, identity, timeout_seconds=600, force_reauth=False):
+async def interactive_article_login(mgr, identity, timeout_seconds=600, force_reauth=False, on_page=None):
     platform = identity.platform
     config = ARTICLE_PLATFORMS[platform]
     ctx = await mgr.open_headed(identity)
@@ -41,6 +41,8 @@ async def interactive_article_login(mgr, identity, timeout_seconds=600, force_re
     await _focus(page)
     try:
         await page.goto(config['home'], wait_until='domcontentloaded', timeout=60000)
+        if on_page:
+            on_page(page)
         await _focus(page)
         deadline = asyncio.get_running_loop().time() + timeout_seconds
         while asyncio.get_running_loop().time() < deadline:

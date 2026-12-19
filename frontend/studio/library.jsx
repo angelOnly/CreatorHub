@@ -1,11 +1,15 @@
 import React, { useEffect, useState } from "react";
-import {openDouyinView} from "./loginView";
+import {openPlatformView} from "./loginView";
 import {useCardActions, api, useResource, PLATFORMS, WATCH_PLATFORMS, platformName, accountName, count, time,
   I, Action, Alert, Art, Empty, Mark, Modal, Pager} from "./shared";
 
 const blankMetrics = {};
 const metricFields = [["play_count","播放","play"],["like_count","点赞","heart"],
   ["collect_count","收藏","star"],["share_count","分享","external"]];
+
+const readersFor = (accounts, platform) => accounts.filter(row =>
+  row.platform === platform && row.status === "active" && row.account_role !== "publish" &&
+  (!(platform === "xhs" || platform === "rednote") || row.has_read_login));
 
 function SourceForm({source, accounts, close, saved}) {
   const [platform, setPlatform] = useState(source?.platform || "douyin");
@@ -14,72 +18,78 @@ function SourceForm({source, accounts, close, saved}) {
   const [name, setName] = useState(source?.alias || "");
   const [minutes, setMinutes] = useState(source?.interval_seconds ? source.interval_seconds / 60 : 360);
   const [status, setStatus] = useState({busy:false, error:""});
-  const waiting = source?.platform === "douyin" && !source.sec_uid;
-  const choices = accounts.filter(row => row.platform === platform && row.status === "active" && row.account_role !== "publish");
+  const waiting = !!source && (!source.account_id || !source.sec_uid);
+  const chooseReader = source?.rebind_required || (!!source && !waiting);
+  const choices = readersFor(accounts, platform);
   async function submit(event) {
     event.preventDefault();
     setStatus({busy:true, error:""});
-    const common = {alias:name, account_id:Number(account), interval_seconds:Math.round(minutes * 60)};
+    const common = {alias:name, account_id:account ? Number(account) : null, interval_seconds:Math.round(minutes * 60)};
     try {
-      if (source) await api("/api/monitors/" + source.id, {method:"PUT",
-        body:waiting && home !== source.home ? {...common, url_or_secuid:home} : common});
-      else await api("/api/monitors", {method:"POST", body:{...common, platform, url_or_secuid:home,
-        initial_backfill_count:-1, recent_days:3}});
-      saved();
+      if (waiting) {
+        if (!source.sec_uid) common.url_or_secuid = home;
+        // 待识别项沿用执行时的启停状态，避免排队期间的暂停被覆盖。
+        if (!source.binding_pending) common.enable_after_binding = true;
+      }
+      const result = source ? await api("/api/monitors/" + source.id, {method:"PUT", body:common})
+        : await api("/api/monitors", {method:"POST", body:{...common, platform, url_or_secuid:home,
+          initial_backfill_count:-1, recent_days:3}});
+      saved(result);
     } catch (error) { setStatus({busy:false, error:error.message}); }
   }
-  return <Modal title={source ? "修改对标账号" : "添加对标账号"} close={close}>
+  return <Modal title={waiting ? "绑定并启用对标账号" : source ? "修改对标账号" : "添加对标账号"} close={close}>
     <form className="col" onSubmit={submit}>
       <label>平台<select value={platform} disabled={!!source} onChange={e => {setPlatform(e.target.value);setAccount("");}}>
         {[...WATCH_PLATFORMS].map(key => <option key={key} value={key}>{platformName(key)}</option>)}
       </select></label>
-      <label>{platform === "douyin" ? "抖音号或主页链接" : "创作者主页或账号 ID"}<input value={home} readOnly={!!source && !waiting} required onChange={e => setHome(e.target.value)}/></label>
+      <label>{platform === "douyin" ? "抖音号或主页链接" : "创作者主页或账号 ID"}<input value={home} readOnly={!!source?.sec_uid} required={waiting || !name.trim()} onChange={e => setHome(e.target.value)}/></label>
       <label>名称<input value={name} maxLength={60} onChange={e => setName(e.target.value)}/></label>
-      <label>抓取源<select value={account} required onChange={e => setAccount(e.target.value)}>
-        <option value="">选择同平台登录账号</option>
+      <label>抓取源<select value={account} required={chooseReader} onChange={e => setAccount(e.target.value)}>
+        <option value="">{chooseReader ? "选择同平台登录账号" : "自动匹配同平台唯一抓取源"}</option>
         {choices.map(row => <option value={row.id} key={row.id}>{accountName(row)}</option>)}
       </select></label>
-      {!choices.length && <small>先在「我的账号」连接同平台账号。</small>}
+      {!source && !account && <small>只填名称也可保存。主页和抓取源齐全后自动启用。</small>}
+      {waiting && <small>{source.rebind_required ? "原抓取源已删除，选择新抓取源后恢复订阅。" :
+        "保存后自动匹配唯一可用抓取源，需联网的主页将在后台识别。"}</small>}
       <label>监控间隔（分钟）<input type="number" min="1" max="1440" value={minutes} required
         onChange={e => setMinutes(e.target.value)}/></label>
       <Alert error={status.error}/>
-      <div className="toolbar"><button type="submit" className="primary" disabled={status.busy || !account}>
-        {status.busy ? "正在识别账号…" : "保存"}</button><Action onClick={close}>取消</Action></div>
+      <div className="toolbar"><button type="submit" className="primary" disabled={status.busy || (chooseReader && !account)}>
+        {status.busy ? "正在保存…" : waiting ? "绑定并启用" : "保存"}</button><Action onClick={close}>取消</Action></div>
     </form>
   </Modal>;
 }
 
-function DeleteSource({source, close, deleted}) {
+function DeleteDialog({title, path, close, deleted, children}) {
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
-  const name = source.alias || source.nickname || source.home || source.sec_uid;
   async function remove(event) {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
-      await api("/api/monitors/" + source.id, {method:"DELETE"});
-      deleted(name);
+      const result = await api(path, {method:"DELETE"});
+      deleted(result);
     } catch (failure) {
-      setError(failure.message);
+      setError(!failure.status || failure.status >= 500 ? "无法确认删除结果，请先刷新列表核对。" : failure.message);
       setBusy(false);
     }
   }
-  return <Modal title="删除对标账号" close={close}>
+  return <Modal title={title} close={() => {if (!busy) close();}}>
     <form className="col" onSubmit={remove}>
-      <p>删除「{name}」后将停止采集，其作品也会从对标作品列表和新选题中移除。历史记录、视频文件和逐字稿会保留。</p>
+      {children}
       <Alert error={error}/>
       <div className="toolbar">
-        <Action className="outline" onClick={close}>取消</Action>
+        <Action className="outline" disabled={busy} onClick={close}>取消</Action>
         <button type="submit" className="outline source-delete" disabled={busy}>{busy ? "正在删除…" : "确认删除"}</button>
       </div>
     </form>
   </Modal>;
 }
 
-function BindDouyin({pending, readers, close, started}) {
+function BindSources({platform, pending, readers, rebind, close, started}) {
   const [reader,setReader] = useState(readers[0]?.id || "");
-  const [enable,setEnable] = useState(false);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   async function bind(e) {
@@ -88,7 +98,7 @@ function BindDouyin({pending, readers, close, started}) {
     setBusy(true);
     try {
       const receipt = await api("/api/studio/sources-binding", {method:"POST", body:{
-        account_id:Number(reader), target_ids:pending.map(row=>row.id), enable,
+        account_id:Number(reader), target_ids:pending.map(row=>row.id), enable:true, rebind,
       }});
       started(receipt);
     } catch (failure) {
@@ -96,16 +106,15 @@ function BindDouyin({pending, readers, close, started}) {
       setBusy(false);
     }
   }
-  return <Modal title="批量识别抖音主页" close={close}>
+  return <Modal title={(rebind ? "重新绑定" : "批量绑定") + platformName(platform)} close={close}>
     <form className="col" onSubmit={bind}>
-      <p>后台会核对 {pending.length} 个抖音号并保存主页链接。提交后可继续使用工作台。</p>
+      <p>为 {pending.length} 个对标指定同一抓取源，主页识别成功后自动启用。</p>
       <Alert error={error}/>
-      <label>已登录的抖音抓取账号<select value={reader} required disabled={busy} onChange={e=>setReader(e.target.value)}>
+      <label>已登录的{platformName(platform)}抓取账号<select value={reader} required disabled={busy} onChange={e=>setReader(e.target.value)}>
         {readers.map(row=><option key={row.id} value={row.id}>{accountName(row)}</option>)}
       </select></label>
-      <label className="bind-checkbox"><input type="checkbox" checked={enable} disabled={busy} onChange={e=>setEnable(e.target.checked)}/>同时启用已匹配的监控</label>
       <div className="toolbar"><button type="submit" className="primary" disabled={busy || !reader || !pending.length}>
-        {busy ? "正在提交…" : "后台识别并绑定"}</button><Action onClick={close}>关闭</Action></div>
+        {busy ? "正在提交…" : "批量绑定并启用"}</button><Action onClick={close}>关闭</Action></div>
     </form>
   </Modal>;
 }
@@ -127,13 +136,12 @@ function VerificationActions({account, onClear}) {
     <div className="toolbar">
       <Action className="outline" disabled={busy} onClick={()=>perform(async()=>{
         view.current?.close();
-        const popup = account.platform === "douyin" ? openDouyinView({accountId:account.id}) : null;
+        const popup = openPlatformView({platform:account.platform, accountId:account.id, onStatus:setInfo});
         view.current = popup;
         try {
           await api("/api/accounts/" + account.id + "/open-browser",{method:"POST"});
-          popup?.start();
-          setInfo(popup ? "请在新窗口中完成平台验证，误关后可重新打开。" : "已请求打开账号浏览器，请在平台页面处理验证。");
-        } catch (ex) {popup?.close(); throw ex;}
+          popup.start();
+        } catch (ex) {popup.close(); setInfo(""); throw ex;}
       })}>打开{platformName(account.platform)}验证</Action>
       <Action disabled={busy} onClick={()=>{setError("");setConfirm(true);}}>已完成验证</Action>
     </div>
@@ -206,30 +214,23 @@ export function Sources({accounts, sources, refresh, works, start, setStart, log
   const [page, setPage] = useState(1);
   const [edit, setEdit] = useState(null);
   const [removing, setRemoving] = useState(null);
+  const removingName = removing && (removing.alias || removing.nickname || removing.home || removing.sec_uid);
   const [binding,setBinding] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [bindingRevision,setBindingRevision] = useState(0);
-  const [bindingReceipt,setBindingReceipt] = useState(null);
-  const bindingResource = useResource("/api/studio/sources-binding",bindingRevision,2000);
-  const bindingJob = bindingReceipt || bindingResource.data;
-  const bindingBusy = bindingJob?.status === "running";
-  const bindingResults = bindingJob?.results || [];
-  const bindingIssues = bindingResults.filter(result=>result.status !== "bound");
-  const bindingByTarget = Object.fromEntries(bindingResults.map(result=>[result.target_id,result]));
-  useEffect(()=>{
-    if (bindingResource.data) setBindingReceipt(null);
-  },[bindingResource.data]);
-  useEffect(()=>{
-    if (bindingJob?.current || bindingJob?.status === "canceled") refresh();
-  },[bindingJob?.current,bindingJob?.status,refresh]);
-  const rows = sources.filter(row => row.target_kind === "creator");
-  const pending = rows.filter(row => row.platform === "douyin" && !row.sec_uid);
+  const rows = sources.filter(row => row.target_kind === "creator").sort((a,b) => b.id - a.id);
   const enabled = rows.filter(canCollect);
-  const readers = accounts.filter(row => row.platform === "douyin" && row.status === "active" && row.account_role !== "publish");
-  const availableReaders = readers.filter(row=>!riskByAccount[row.id]?.manual_review_required);
+  const pending = rows.filter(row => !row.account_id || !row.sec_uid);
+  const groups = [...WATCH_PLATFORMS].flatMap(platform => {
+    const candidates = pending.filter(row => row.platform === platform && row.home);
+    const readers = readersFor(accounts, platform).filter(a => !riskByAccount[a.id]?.manual_review_required);
+    return [
+      {platform, readers, rebind:false, targets:candidates.filter(row => row.binding_pending && (!row.account_id || row.last_error))},
+      {platform, readers, rebind:true, targets:candidates.filter(row => row.rebind_required)},
+    ];
+  }).filter(group => group.targets.length);
   const waitingAccounts = accounts.filter(account => riskByAccount[account.id]?.manual_review_required &&
-    (enabled.some(row => row.account_id === account.id) || (pending.length && readers.includes(account))));
+    rows.some(row => row.account_id === account.id || (!row.account_id && row.platform === account.platform)));
   const results = Object.fromEntries((collection?.results || []).map(result => [result.target_id, result]));
   const collectionBusy = submittingCollection || collection?.status === "running";
   const pageNow = Math.min(page, Math.max(1, Math.ceil(rows.length / 10)));
@@ -255,7 +256,10 @@ export function Sources({accounts, sources, refresh, works, start, setStart, log
             if (file) perform(async () => {
               const form = new FormData(); form.append("file", file);
               const reply = await api("/api/studio/sources-import", {method:"POST", body:form});
-              return "已导入，添加 " + reply.added + " 个，更新 " + reply.updated + " 个";
+              if (reply.added) setPage(1);
+              const skipped = reply.skipped?.length ? "。第 " + reply.skipped.join("、") +
+                " 条只有名称，同平台已有同名主页，已跳过。请核对主页后再导入。" : "";
+              return "已导入，添加 " + reply.added + " 个，更新 " + reply.updated + " 个" + skipped;
             });
           }}/>
         </label><a className="link" href="/api/studio/sources.yml" download>导出 YML</a></div>
@@ -265,42 +269,26 @@ export function Sources({accounts, sources, refresh, works, start, setStart, log
         <p>{accountName(account)} 待平台验证。完成验证后可恢复主页识别和作品采集。</p>
         <VerificationActions account={account} onClear={()=>{refreshRisk();refresh();}}/>
       </div>)}
-      {!!pending.length && !bindingBusy && <div className="row studio-notice">
-        <p>{pending.length} 个抖音号待识别。绑定已登录的抓取源后可启用采集。</p>
-        {readers.length ? <Action className="outline" disabled={!availableReaders.length} onClick={()=>setBinding(true)}>
-          {availableReaders.length ? "批量识别主页" : "抓取源待验证"}
-        </Action> :
-          <Action className="outline" onClick={()=>login()}>连接抖音抓取账号</Action>}
-      </div>}
-      {bindingJob && <div className="studio-notice">
-        <div className="row wrap">
-          <span role="status">{bindingBusy ? "正在识别主页" : bindingJob.status === "canceled" ? "已停止识别" :
-            bindingJob.status === "failed" ? "本轮识别已暂停" : "本轮识别完成"}
-            {" · 已处理 " + bindingJob.current + " / " + bindingJob.total + " · 已绑定 " + (bindingResults.length-bindingIssues.length) + " 个"}
-            {bindingBusy && bindingJob.active_home && " · 当前 " + bindingJob.active_home}
-            {bindingBusy && bindingJob.next_allowed_at && " · 等待账号读取间隔，预计 " + time(bindingJob.next_allowed_at) + " 继续"}
-          </span>
-          {bindingBusy && <Action onClick={()=>perform(async()=>{
-            await api("/api/progress/tasks/" + bindingJob.task_key + "/cancel", {method:"POST"});
-            setBindingRevision(n=>n+1);
-          })}>停止本轮</Action>}
-        </div>
-        {!!bindingIssues.length && <details><summary>{bindingIssues.length} 个账号未绑定</summary>
-          <ul>{bindingIssues.map(result=><li key={result.target_id}>{result.home} · {result.reason}</li>)}</ul>
-        </details>}
-      </div>}
-      <Alert error={error || bindingResource.error}/>{message && <p className="studio-notice" role="status">{message}</p>}
+      {groups.map(({platform,targets,readers,rebind}) => <div className="row studio-notice" key={platform + rebind}>
+        <p>{platformName(platform)} · {targets.length} 个对标{rebind ? "的原抓取源已删除" : "待处理"}</p>
+        {readers.length ? <Action className="outline" onClick={()=>setBinding({platform,targets,readers,rebind})}>
+          {rebind ? "重新绑定并启用" : "批量绑定并启用"}
+        </Action> : <Action className="outline" onClick={()=>login(platform)}>连接{platformName(platform)}抓取账号</Action>}
+      </div>)}
+      <Alert error={error}/>{message && <p className="studio-notice" role="status">{message}</p>}
       {onPage.map(row => {
         const waiting = !row.account_id || !row.sec_uid;
-        const verification = row.enabled && riskByAccount[row.account_id]?.manual_review_required;
-        const loginExpired = row.enabled && riskByAccount[row.account_id]?.status === "auth_invalid";
+        const pendingLabel = !row.home ? "需补主页" : row.last_error ? "识别失败" :
+          !row.account_id ? "待绑定" : "待后台识别";
+        const verification = (row.enabled || row.binding_pending) && riskByAccount[row.account_id]?.manual_review_required;
+        const loginExpired = (row.enabled || row.binding_pending) && riskByAccount[row.account_id]?.status === "auth_invalid";
         const inBatch = collection?.status === "running" && collection.target_ids.includes(row.id) && !results[row.id];
         return <div className="listRow accountLine" key={row.id}>
         <Mark platform={row.platform}/><div className="summaryCol">
           <h3>{row.alias || row.nickname || row.home || row.sec_uid}</h3>
           <div className="subtitle">{platformName(row.platform)} · {row.content_count || 0} 条作品
-            <span className={"tag " + (row.enabled && !verification && !loginExpired ? "ok" : "")}>{waiting ? "待绑定" :
-              verification ? "待平台验证" : loginExpired ? "抓取源待登录" :
+            <span className={"tag " + (row.enabled && !verification && !loginExpired ? "ok" : "")}>{verification ? "待平台验证" : loginExpired ? "抓取源待登录" :
+              row.rebind_required ? "抓取源已删除 · 待重绑" : waiting ? (row.binding_pending ? pendingLabel : "已暂停 · 待绑定") :
               row.enabled ? row.last_scan_at ? "已启用" : "待首次采集" : "已暂停"}</span>
           </div>
           <div className="subtitle">抓取源 {accounts.some(a => a.id === row.account_id) ?
@@ -312,17 +300,16 @@ export function Sources({accounts, sources, refresh, works, start, setStart, log
             {row.next_auto_run_at && !waiting && !verification && !loginExpired &&
               (Date.parse(row.next_auto_run_at) > Date.now() ? " · 下次自动采集 " + time(row.next_auto_run_at) : " · 等待后台采集")}
           </div>}
-          {waiting && bindingByTarget[row.id]?.reason ? <small>{bindingByTarget[row.id].reason}</small> :
-            inBatch ? <small>{collection.active_id === row.id ?
+          {inBatch ? <small>{collection.active_id === row.id ?
             collection.next_allowed_at ? "等待账号读取间隔" : "正在读取作品" : "等待采集"}</small> :
             results[row.id] ? <small>本轮手动采集 · {collectionResult(results[row.id])}</small> :
             row.last_error && <small>{row.last_error}</small>}
         </div>
         <div className="toolbar"><Action disabled={!row.enabled} onClick={() => works(row.id)}>查看作品</Action>
-          <Action onClick={() => waiting && !readers.length ? login() : setEdit(row)}>{waiting ? "绑定" : "编辑"}</Action>
-          <Action disabled={waiting} onClick={() => perform(async () => {
+          <Action onClick={() => setEdit(row)}>{row.rebind_required ? "重新绑定" : waiting ? !row.home ? "补主页" : row.last_error ? "修改并重试" : "绑定" : "编辑"}</Action>
+          <Action disabled={waiting && !row.binding_pending} onClick={() => perform(async () => {
             await api("/api/monitors/" + row.id + "/toggle", {method:"POST"});
-          })}>{row.enabled ? "暂停" : "启用"}</Action>
+          })}>{row.enabled || row.binding_pending ? "暂停" : "启用"}</Action>
           <Action disabled={!canCollect(row) || collectionBusy} onClick={()=>perform(()=>collect([row.id]))}>采集</Action>
           <Action className="link source-delete" onClick={()=>setRemoving(row)}>删除</Action>
         </div>
@@ -330,15 +317,18 @@ export function Sources({accounts, sources, refresh, works, start, setStart, log
       {!rows.length && <Empty title="暂无对标账号" icon="search">添加一个对标账号，或上传整理好的 YML。</Empty>}
     </div>
     <Pager total={rows.length} size={10} page={pageNow} set={setPage}/>
-    {binding && <BindDouyin pending={pending} readers={availableReaders} close={()=>setBinding(false)} started={receipt=>{
-      setBindingReceipt(receipt);setBindingRevision(n=>n+1);setBinding(false);
-    }}/>}
+    {binding && <BindSources platform={binding.platform} pending={binding.targets} readers={binding.readers} rebind={binding.rebind}
+      close={()=>setBinding(false)} started={receipt=>{
+        setMessage("已指定抓取源 " + receipt.bound + " 个，识别成功后自动启用");refresh();setBinding(false);
+      }}/>}
     {(start || edit) && <SourceForm source={edit} accounts={accounts} close={() => {setStart(false);setEdit(null);}}
-      saved={() => {setStart(false);setEdit(null);refresh();setMessage("已保存对标账号");}}/>}
-    {removing && <DeleteSource source={removing} close={()=>setRemoving(null)} deleted={name=>{
-      setRemoving(current=>current?.id === removing.id ? null : current);
-      setError("");setMessage("已删除对标账号「" + name + "」");refresh();
-    }}/>}
+      saved={result => {if (!edit) setPage(1);setStart(false);setEdit(null);refresh();setMessage(result.binding_pending ? "已保存，主页和抓取源齐全后自动启用" : "已保存对标账号");}}/>}
+    {removing && <DeleteDialog title="删除对标账号" path={"/api/monitors/" + removing.id}
+      close={()=>setRemoving(null)} deleted={()=>{
+        setRemoving(null);setError("");setMessage("已删除对标账号「" + removingName + "」");refresh();
+      }}>
+      <p>删除「{removingName}」后将停止采集，其作品也会从对标作品列表和新选题中移除。历史记录、视频文件和逐字稿会保留。</p>
+    </DeleteDialog>}
   </>;
 }
 
@@ -437,7 +427,7 @@ export function Works({own = false, filter, setFilter, accounts, sources, onTopi
   const [notice, setNotice] = useState("");
   const [syncing, setSyncing] = useState(false);
   const names = own ? accounts : sources.filter(row => row.target_kind === "creator" && row.enabled);
-  const selected = own || names.some(row => String(row.id) === filter) ? filter : "";
+  const selected = names.some(row => String(row.id) === filter) ? filter : "";
   const source = own ?
     "/api/studio/own-works?page=" + page + "&page_size=" + size + (selected ? "&account_id=" + selected : "") :
     "/api/contents?paginate=true&active_benchmarks=true&sort=create_desc&max_video_seconds=600&page=" + page + "&page_size=" + size +
@@ -454,11 +444,12 @@ export function Works({own = false, filter, setFilter, accounts, sources, onTopi
   useEffect(() => setPage(1), [selected]);
   useEffect(() => {if (data && page > maxPage) setPage(maxPage);}, [data, page, maxPage]);
   async function sync() {
-    if (!filter || syncing) return;
+    if (!selected || syncing) return;
     setSyncing(true);setNotice("");
     try {
-      await api("/api/accounts/" + filter + "/works/sync?async_mode=true", {method:"POST"});
-      setNotice("同步已提交，完成后列表会刷新。");
+      setNotice("正在提交同步，可切换页面，结果可在后台任务中查看。");
+      const result = await api("/api/accounts/" + selected + "/works/sync", {method:"POST"});
+      setNotice(result.phase_label || "同步完成");
       setReload(n => n + 1);
     } catch (ex) {setNotice(ex.message);}
     finally {setSyncing(false);}
@@ -477,7 +468,7 @@ export function Works({own = false, filter, setFilter, accounts, sources, onTopi
           {[6,12,24].map(n => <option key={n} value={n}>每页 {n} 条</option>)}
         </select>
         {!own && actions.controls}
-        {own ? <Action className="outline" icon="refresh" onClick={sync} disabled={!filter || syncing}>同步作品</Action> :
+        {own ? <Action className="outline" icon="refresh" onClick={sync} disabled={!selected || syncing}>同步作品</Action> :
           !actions.managing && <Action className="primary" icon="spark" onClick={onTopics}>去选题</Action>}
       </div>
     </div>
@@ -514,11 +505,24 @@ export function Works({own = false, filter, setFilter, accounts, sources, onTopi
   </>;
 }
 
-export function Accounts({rows, works, benchmarks, login, riskByAccount, refreshRisk}) {
+export function Accounts({rows, works, benchmarks, login, riskByAccount, refreshRisk, onDeleted}) {
   const [page, setPage] = useState(1);
-  return rows.length ? <>
-    <div className="sheet">
-      {rows.slice((page - 1) * 10, page * 10).map(row => {
+  const [removing, setRemoving] = useState(null);
+  const [message, setMessage] = useState("");
+  const pageNow = Math.min(page, Math.max(1, Math.ceil(rows.length / 10)));
+  function deleted(result) {
+    const stopped = result.disabled_rules + result.disabled_monitors;
+    setMessage("已删除账号「" + accountName(removing) + "」" +
+      (result.canceled_tasks ? "，已取消 " + result.canceled_tasks + " 个任务" : "") +
+      (stopped ? "，已停用 " + stopped + " 项监控或规则" : "") +
+      (result.profile_cleanup_error ? "。登录资料未清理：" + result.profile_cleanup_error : ""));
+    setRemoving(null);
+    onDeleted(removing.id);
+  }
+  return <>
+    {message && <p className="studio-notice" role="status">{message}</p>}
+    {rows.length ? <div className="sheet">
+      {rows.slice((pageNow - 1) * 10, pageNow * 10).map(row => {
         const needsVerification = riskByAccount[row.id]?.manual_review_required;
         return <div className="listRow accountLine" key={row.id}>
         <Mark platform={row.platform}/><div className="summaryCol"><h3>{accountName(row)}</h3>
@@ -530,10 +534,19 @@ export function Accounts({rows, works, benchmarks, login, riskByAccount, refresh
           {WATCH_PLATFORMS.has(row.platform) && <Action onClick={benchmarks}>对标设置</Action>}
           {row.status !== "active" && <Action onClick={() => login(row.platform)}>重新登录</Action>}
           {needsVerification && <VerificationActions account={row} onClear={refreshRisk}/>}
+          <Action className="link source-delete" onClick={()=>setRemoving(row)}>删除</Action>
         </div>
       </div>;})}
-    </div><Pager total={rows.length} size={10} page={page} set={setPage}/>
-  </> : <Empty title="还没有连接账号" icon="user">连接媒体账号后，可管理作品和选择发布目标。</Empty>;
+    </div> : <Empty title="还没有连接账号" icon="user">连接媒体账号后，可管理作品和选择发布目标。</Empty>}
+    <Pager total={rows.length} size={10} page={pageNow} set={setPage}/>
+    {removing && <DeleteDialog title="删除账号" path={"/api/accounts/" + removing.id}
+      close={()=>setRemoving(null)} deleted={deleted}>
+      <p>确定从当前工作区删除{platformName(removing.platform)}账号「{accountName(removing)}」（#{removing.id}）吗？</p>
+      <p>删除后会清理该账号的独立登录资料，取消待执行任务，停用关联监控和规则。{removing.monitor_count > 0 &&
+        "关联的 " + removing.monitor_count + " 个对标订阅需重新绑定抓取源。"}</p>
+      <p>草稿和历史记录会保留。平台账号及已发布的作品不受影响。</p>
+    </DeleteDialog>}
+  </>;
 }
 
 export function Login({platform, close, saved}) {
@@ -552,6 +565,7 @@ export function Login({platform, close, saved}) {
       try {
         const result = await api("/api/login/browser/poll?task_id=" + encodeURIComponent(task));
         if (!alive) return;
+        setError("");
         if (result.status === "confirmed") { saved(); return; }
         if (["expired","error"].includes(result.status)) {
           view.current?.close(); setInfo("");
@@ -561,7 +575,13 @@ export function Login({platform, close, saved}) {
         if (result.status === "verification") setInfo("请在弹出的平台窗口完成额外验证");
         if (result.status === "persisted") setInfo("扫码成功，正在核对账号并保存登录状态");
       } catch (ex) {
-        if (alive) { setTask(null); setBusy(false); setError(ex.message); }
+        if (!alive) return;
+        if (ex.status === 404) {
+          view.current?.close(); setInfo(""); setTask(null); setBusy(false); setError("登录任务已结束，请核对账号后重试。");
+        } else {
+          setError("暂时无法查询登录结果，正在重试。");
+          timer = setTimeout(poll, 2500);
+        }
         return;
       }
       timer = setTimeout(poll, 1200);
@@ -572,18 +592,17 @@ export function Login({platform, close, saved}) {
   async function connect() {
     setBusy(true); setError("");
     try {
-      view.current = chosen === "douyin" ? openDouyinView() : null;
+      view.current = openPlatformView({platform:chosen, onStatus:setInfo});
       const result = await api("/api/login/" + PLATFORMS[chosen][4] + "/start", {method:"POST"});
       setTask(result.task_id);
-      view.current?.start(result.task_id);
-      setInfo(view.current ? "请在新窗口中扫码" : result.hint || "请在弹出的平台窗口扫码");
-    } catch (ex) { view.current?.close(); setBusy(false); setError(ex.message); }
+      view.current.start({task_id:result.task_id});
+    } catch (ex) { view.current?.close(); setInfo(""); setBusy(false); setError(ex.message); }
   }
   function reopen() {
     view.current?.close();
     try {
-      view.current = openDouyinView();
-      view.current.start(task);
+      view.current = openPlatformView({platform:chosen, onStatus:setInfo});
+      view.current.start({task_id:task});
       setError("");
     } catch (ex) { setError(ex.message); }
   }
@@ -591,10 +610,10 @@ export function Login({platform, close, saved}) {
     <div className="col"><label>选择平台<select value={chosen} disabled={busy} onChange={e => setChosen(e.target.value)}>
       {Object.keys(PLATFORMS).map(key => <option key={key} value={key}>{platformName(key)}</option>)}
     </select></label>
-    <p>{chosen === "douyin" ? "在新窗口中用抖音 App 扫码并确认登录。" : "在运行服务的电脑上扫码。"}连接完一个账号后，可以继续添加同平台的其他账号。</p>
+    <p>在新窗口中扫码或按{platformName(chosen)}页面提示登录。连接完一个账号后，可以继续添加同平台的其他账号。</p>
     {info && <p role="status">{info}</p>}<Alert error={error}/>
     <div className="toolbar"><Action className="primary" disabled={busy} onClick={connect}>{busy ? "等待登录" : "打开扫码窗口"}</Action>
-      {task && chosen === "douyin" && <Action onClick={reopen}>重新打开窗口</Action>}
+      {task && <Action onClick={reopen}>重新打开窗口</Action>}
       <Action onClick={close}>关闭</Action></div></div>
   </Modal>;
 }

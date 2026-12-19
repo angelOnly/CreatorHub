@@ -42,20 +42,29 @@ async def _follow_short(text: str, user_agent: str, proxy: str = "") -> Optional
         return None
 
 
-async def resolve_ks_user_id(text: str, user_agent: str, proxy: str = "") -> Optional[str]:
-    """支持:主页链接 /profile/xxx、v.kuaishou.com 短链、纯 user_id。"""
+def parse_creator(text: str) -> Optional[str]:
+    """只从原文提取主页标识，不展开短链。"""
     text = (text or "").strip()
     m = _PROFILE_RE.search(text)
     if m:
         return m.group(1)
+    # 纯 id(且不含路径分隔符)
+    if "/" not in text and _BARE_ID_RE.match(text):
+        return text
+    return None
+
+
+async def resolve_ks_user_id(text: str, user_agent: str, proxy: str = "") -> Optional[str]:
+    """支持:主页链接 /profile/xxx、v.kuaishou.com 短链、纯 user_id。"""
+    direct = parse_creator(text)
+    if direct:
+        return direct
+    text = (text or '').strip()
     final = await _follow_short(text, user_agent, proxy=proxy)
     if final:
         m = _PROFILE_RE.search(final)
         if m:
             return m.group(1)
-    # 纯 id(且不含路径分隔符)
-    if "/" not in text and _BARE_ID_RE.match(text):
-        return text
     return None
 
 

@@ -6,7 +6,7 @@ import asyncio
 import re
 import uuid
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from sqlmodel import select
 
@@ -84,7 +84,7 @@ async def login_browser_start(proxy: str = "auto", browser_backend: str = "defau
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开浏览器窗口,请在其中点击“登录”并用抖音 App 扫码"}
+            "hint": "正在打开浏览器窗口，页面显示后请在其中点击“登录”并用抖音 App 扫码"}
 
 
 @router.post("/api/login/creator/start")
@@ -110,7 +110,7 @@ async def login_creator_start(proxy: str = "auto", browser_backend: str = "defau
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开创作中心窗口,请在其中扫码登录你的抖音号"}
+            "hint": "正在打开创作中心窗口，页面显示后请在其中扫码登录你的抖音号"}
 
 
 @router.post("/api/login/xhs/start")
@@ -136,7 +136,7 @@ async def login_xhs_start(proxy: str = "auto", browser_backend: str = "default",
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开小红书官网首页,请在窗口中点击登录并用小红书 App 扫码"}
+            "hint": "正在打开小红书官网首页，页面显示后请在窗口中点击登录并用小红书 App 扫码"}
 
 
 @router.post("/api/login/xhs-creator/start")
@@ -162,7 +162,7 @@ async def login_xhs_creator_start(proxy: str = "auto", browser_backend: str = "d
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开小红书创作平台窗口,请扫码登录(发布用)"}
+            "hint": "正在打开小红书创作平台窗口，页面显示后请扫码登录(发布用)"}
 
 
 @router.post("/api/login/kuaishou/start")
@@ -189,7 +189,7 @@ async def login_ks_start(proxy: str = "auto", browser_backend: str = "default",
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开快手窗口,请在其中用快手 App 扫码登录"}
+            "hint": "正在打开快手窗口，页面显示后请在其中用快手 App 扫码登录"}
 
 
 @router.post("/api/login/kuaishou-creator/start")
@@ -216,7 +216,7 @@ async def login_ks_creator_start(proxy: str = "auto", browser_backend: str = "de
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开快手创作平台窗口,请扫码登录(发布用)"}
+            "hint": "正在打开快手创作平台窗口，页面显示后请扫码登录(发布用)"}
 
 
 @router.post("/api/login/shipinhao/start")
@@ -243,7 +243,7 @@ async def login_channels_start(proxy: str = "auto", browser_backend: str = "defa
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开视频号助手窗口,请用微信扫码登录"}
+            "hint": "正在打开视频号助手窗口，页面显示后请用微信扫码登录"}
 
 
 @router.post("/api/login/tiktok/start")
@@ -269,7 +269,7 @@ async def login_tiktok_start(proxy: str = "auto", browser_backend: str = "defaul
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开 TikTok 窗口，请完成登录"}
+            "hint": "正在打开 TikTok 窗口，页面显示后请完成登录"}
 
 
 @router.post("/api/login/bilibili/start")
@@ -295,7 +295,7 @@ async def login_bilibili_start(proxy: str = "auto", browser_backend: str = "defa
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开哔哩哔哩登录窗口，请使用 B 站 App 扫码或完成网页登录"}
+            "hint": "正在打开哔哩哔哩登录窗口，页面显示后请使用 B 站 App 扫码或完成网页登录"}
 
 
 @router.post("/api/login/rednote/start")
@@ -321,7 +321,7 @@ async def login_rednote_start(proxy: str = "auto", browser_backend: str = "defau
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开海外小红书（www.rednote.com）窗口，请扫码或完成登录"}
+            "hint": "正在打开海外小红书（www.rednote.com）窗口，页面显示后请扫码或完成登录"}
 
 
 @router.post("/api/login/rednote-creator/start")
@@ -347,7 +347,7 @@ async def login_rednote_creator_start(proxy: str = "auto", browser_backend: str 
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开海外小红书创作服务平台（creator.rednote.com）窗口，请扫码登录"}
+            "hint": "正在打开海外小红书创作服务平台（creator.rednote.com）窗口，页面显示后请扫码登录"}
 
 
 @router.post("/api/login/article/{platform}/start")
@@ -371,7 +371,7 @@ async def login_article_start(platform: str, proxy: str = "auto", browser_backen
     asyncio.create_task(login_flows_service._run_login(
         task_id, platform=platform, proxy_choice=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id, fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening", "hint": f"请在打开的{ARTICLE_PLATFORMS[platform]['name']}窗口完成登录"}
+    return {"task_id": task_id, "status": "opening", "hint": f"正在打开{ARTICLE_PLATFORMS[platform]['name']}窗口，页面显示后请完成登录"}
 
 
 @router.post("/api/login/wechat-mp/start")
@@ -392,7 +392,7 @@ async def login_wechat_mp_start(proxy: str = "auto", browser_backend: str = "def
     asyncio.create_task(login_flows_service._run_login(
         task_id, platform="wechat_mp", proxy_choice=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id, fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening", "hint": "请在微信公众平台窗口完成扫码登录"}
+    return {"task_id": task_id, "status": "opening", "hint": "正在打开微信公众平台窗口，页面显示后请扫码登录"}
 
 
 @router.post("/api/login/weibo/start")
@@ -412,7 +412,7 @@ async def login_weibo_start(proxy: str = "auto", browser_backend: str = "default
     asyncio.create_task(login_flows_service._run_login(
         task_id, platform="weibo", proxy_choice=proxy, browser_backend=browser_backend,
         browser_runtime_id=browser_runtime_id, fingerprint_overrides=fingerprint_overrides))
-    return {"task_id": task_id, "status": "opening", "hint": "请在打开的微博窗口扫码登录"}
+    return {"task_id": task_id, "status": "opening", "hint": "正在打开微博窗口，页面显示后请扫码登录"}
 
 
 @router.post("/api/login/instagram/start")
@@ -438,7 +438,7 @@ async def login_instagram_start(proxy: str = "auto", browser_backend: str = "def
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开 Instagram 登录窗口，请完成登录及双重验证(如有)"}
+            "hint": "正在打开 Instagram 登录窗口，页面显示后请完成登录及双重验证(如有)"}
 
 
 @router.post("/api/login/twitter/start")
@@ -464,7 +464,7 @@ async def login_twitter_start(proxy: str = "auto", browser_backend: str = "defau
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开 X (Twitter) 登录窗口，请完成登录及两步验证(如有)"}
+            "hint": "正在打开 X (Twitter) 登录窗口，页面显示后请完成登录及两步验证(如有)"}
 
 
 @router.post("/api/login/facebook/start")
@@ -490,7 +490,7 @@ async def login_facebook_start(proxy: str = "auto", browser_backend: str = "defa
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开 Facebook 登录窗口，请完成登录及双重验证/安全检查(如有)"}
+            "hint": "正在打开 Facebook 登录窗口，页面显示后请完成登录及双重验证/安全检查(如有)"}
 
 
 @router.post("/api/login/youtube/start")
@@ -516,17 +516,19 @@ async def login_youtube_start(proxy: str = "auto", browser_backend: str = "defau
         browser_runtime_id=browser_runtime_id,
         fingerprint_overrides=fingerprint_overrides))
     return {"task_id": task_id, "status": "opening",
-            "hint": "已打开 YouTube / Google 登录窗口，请完成登录及两步验证/通行密钥(如有)"}
+            "hint": "正在打开 YouTube / Google 登录窗口，页面显示后请完成登录及两步验证/通行密钥(如有)"}
 
 
 @router.get("/api/login/browser/poll")
-async def login_browser_poll(task_id: str):
+async def login_browser_poll(task_id: str, request: Request):
     info = app_runtime.login_tasks.get(task_id)
     if not info:
         raise HTTPException(404, "task 不存在")
     if info.get("status") in ("confirmed", "error", "expired"):
         # 终态:取走后清理
         app_runtime.login_tasks.pop(task_id, None)
+        if hasattr(request.app.state, "workers"):
+            request.app.state.workers.notify("browser", ("login_read", task_id))
     return info
 
 

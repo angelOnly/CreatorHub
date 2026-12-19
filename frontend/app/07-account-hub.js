@@ -385,18 +385,9 @@ async function syncMyWorks() {
   if (!HUB_ACC) { toast("请先选择账号", "err"); return; }
   await withBusy(evtBtn(), "发起中", async () => {
     try {
-      const r = await api("/api/accounts/" + HUB_ACC + "/works/sync?async_mode=true", { method: "POST" });
-      if (r.async && r.queued) {
-        if (r.task_key) _WATCHED_WORKS_SYNCS.add(r.task_key);
-        toast("已开始后台同步本账号作品，可在右上角「活动中心」查看进度", "info", 4500);
-        return;
-      }
-      if (r.skipped) { toast(`同步暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000); return; }
-      toast(`同步完成:抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}${r.warning ? `；${r.warning}` : ""}`, r.warning ? "info" : "ok", r.warning ? 7000 : undefined);
-      refreshMyWorks();
-      refreshHubSummary();
-      if (typeof refreshAccounts === "function") refreshAccounts();
-      window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+      const r = await api("/api/accounts/" + HUB_ACC + "/works/sync", { method: "POST" });
+      if (r.task_key) _WATCHED_WORKS_SYNCS.add(r.task_key);
+      toast("已开始后台同步本账号作品，可在右上角「活动中心」查看进度", "info", 4500);
     }
     catch (e) { toast("同步失败:" + e.message, "err"); }
   });

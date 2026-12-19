@@ -45,11 +45,6 @@ _IMAGE_INPUTS = (
     'input[type="file"][accept*="image"]',
     'input[type="file"]',
 )
-_VIDEO_INPUTS = (
-    '#root div[class*="container-drag"] input[accept^="video"]',
-    'input[type="file"][accept*="video"]',
-    'input[type="file"]',
-)
 # 视频有独立「标题」短标题输入;图文有「作品标题」
 _TITLE_SEL = ['input[placeholder*="填写作品标题"]', 'input[placeholder*="作品标题"]',
               'input[placeholder*="标题"]', '.title-input input', 'input.semi-input']
@@ -182,60 +177,51 @@ async def _fill_first(page, selectors, text, timeout=3000) -> bool:
     return False
 
 
-async def _wait_editor(page, timeout_ms: int) -> bool:
-    """并发轮询所有编辑器候选(= 表单已挂载),避免单选择器顺序阻塞完整超时。"""
-    deadline = asyncio.get_running_loop().time() + max(2.0, timeout_ms / 1000)
-    while asyncio.get_running_loop().time() < deadline:
-        for sel in _DESC_SEL:
+async def _wait_editor(page, timeout_ms: int, on_stage=None, *, video=False) -> str:
+    """视频等到抖音返回远端预览再填表。仍在传输时按实际进度续期。"""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_ms / 1000
+    last_progress = last_stage = ""
+    while loop.time() < deadline:
+        if page.is_closed():
+            return "抖音上传窗口已关闭，未点击发布"
+        error = await _visible_any(page, _UPLOAD_ERR_KW)
+        if error:
+            return f"抖音媒体上传失败（{error}），未点击发布"
+        if not video:
+            if await page.locator(", ".join(_DESC_SEL)).filter(visible=True).count():
+                return ""
+        else:
             try:
-                loc = page.locator(sel).first
-                if await loc.count() and await loc.is_visible():
-                    return True
+                progress, ready = await page.evaluate(r"""() => {
+                    const text = document.body?.innerText || "";
+                    const progress = text.match(/已上传[：:]\s*([\d.]+\s*[KMGT]?B\s*\/\s*[\d.]+\s*[KMGT]?B)/i);
+                    // 本地 blob 和仅有编辑表单都不能证明平台已收到视频。
+                    const preview = Array.from(document.querySelectorAll("video")).some(v =>
+                        v.currentSrc.startsWith("https://") && v.readyState >= 2 &&
+                        v.videoWidth > 0 && v.duration > 0 && !v.error);
+                    return [progress?.[1] || "", preview && text.includes("重新上传")];
+                }""")
             except Exception:
+                # 上传页切换编辑页时执行上下文会短暂销毁。
+                await human_wait(page, 1000)
                 continue
-        await human_wait(page, 500)
-    return False
-
-
-async def _read_upload_progress(page) -> str:
-    """读取预览区上传进度百分比文本。"""
-    for sel in (
-        'div[class*="phone-screen"] div[class*="upload-progress-"] span[class*="text-"]',
-        'div[class*="phone-screen"] div[class*="upload-progress"]',
-    ):
-        try:
-            prog = page.locator(sel).first
-            if await prog.count() and await prog.is_visible():
-                txt = (await prog.inner_text() or "").strip()
-                if txt:
-                    return txt
-        except Exception:
-            continue
-    return ""
-
-
-async def _wait_upload_complete(page, timeout_ms: int, on_stage=None) -> str:
-    """等待预览区真实上传进度与转码完成；忽略封面推荐生成及底部静态提示。"""
-    deadline = asyncio.get_running_loop().time() + max(5.0, timeout_ms / 1000)
-    last_prog = ""
-    while asyncio.get_running_loop().time() < deadline:
-        err_kw = await _visible_any(page, _UPLOAD_ERR_KW)
-        if err_kw:
-            return f"抖音媒体上传失败({err_kw})"
-        prog_txt = await _read_upload_progress(page)
-        prog_busy = bool(prog_txt and "%" in prog_txt and "100%" not in prog_txt)
-        busy_kw = await _visible_any(page, _UPLOAD_BUSY_KW)
-        if prog_busy:
-            if prog_txt != last_prog:
-                last_prog = prog_txt
-                await _notify_stage(on_stage, f"正在上传视频（{prog_txt}）…")
-        elif busy_kw and last_prog != busy_kw:
-            last_prog = busy_kw
-            await _notify_stage(on_stage, f"正在{busy_kw}…")
-        if not prog_busy and not busy_kw:
-            return ""
-        await human_wait(page, 1500)
-    return "抖音视频上传或转码超时，请检查文件后重试"
+            if ready and await page.locator(", ".join(_DESC_SEL)).filter(visible=True).count():
+                await _notify_stage(on_stage, "抖音已接收视频，预览已就绪")
+                return ""
+            if progress and progress != last_progress:
+                last_progress = progress
+                deadline = loop.time() + timeout_ms / 1000
+            stage = f"已上传 {progress}" if progress else await _visible_any(page, _UPLOAD_BUSY_KW)
+            if not stage and last_progress:
+                stage = "正在等待抖音生成视频预览…"
+            if stage and stage != last_stage:
+                await _notify_stage(on_stage, stage)
+                last_stage = stage
+        await human_wait(page, 1000)
+    detail = f"上次已上传 {last_progress}" if last_progress else "已选择文件"
+    target = "视频预览和编辑表单" if video else "图文编辑表单"
+    return f"{detail}，{timeout_ms // 1000} 秒内无新进度，未确认抖音{target}就绪，未点击发布。"
 
 
 async def _dismiss_guides(page) -> None:
@@ -546,9 +532,15 @@ def _parse_create_payload(payload: object) -> tuple[bool, str, str]:
 
 
 async def _set_upload_files(page, media_type: str, want: List[str]) -> None:
-    selectors = _IMAGE_INPUTS if media_type == "images" else _VIDEO_INPUTS
+    if media_type == "video":
+        # 当前标签的按钮可能动态创建文件框，不能向页面第一个文件框盲填视频。
+        button = page.get_by_text("上传视频", exact=True).filter(visible=True).first
+        async with page.expect_file_chooser(timeout=15000) as chooser:
+            await button.click(timeout=12000)
+        await (await chooser.value).set_files(want, timeout=15000)
+        return
     last_error = None
-    for selector in selectors:
+    for selector in _IMAGE_INPUTS:
         try:
             locator = page.locator(selector).first
             if await locator.count():
@@ -596,8 +588,7 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
     ctx = await mgr.open_headed(identity)
     page = await ctx.new_page()
 
-    # 保险:平时用 set_input_files(不触发 filechooser),意外 filechooser 自动取消避免卡死；
-    # 主动上传自定义封面期间由 fc_state["cover_file"] 接管并注入封面图。
+    # 选完主素材后再接管封面，避免清空视频选择器。
     fc_state = {"cover_file": "", "handled": 0}
 
     def _fc_guard(fc):
@@ -612,10 +603,6 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
             except Exception:
                 pass
         asyncio.ensure_future(_handle())
-    try:
-        page.on("filechooser", _fc_guard)
-    except Exception:
-        pass
 
     submitted = {"clicked": False}
     create_state = {
@@ -697,7 +684,7 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
         if "passport" in page.url or "/login" in page.url:
             await _dump(page, "loggedout")
             return False, "", "logged_out:抖音创作平台未登录,请先在账号页点「创作者登录」"
-        await _notify_stage(on_stage, "正在上传媒体…")
+        await _notify_stage(on_stage, "正在选择草稿视频，无需手动上传…" if media_type == "video" else "正在选择图片…")
         if media_type == "images":
             await _click_first(page, _TAB_IMAGE, timeout=2000)
             await human_wait(page, 1200)
@@ -706,15 +693,16 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
             _log("已提交文件,等待上传/转码…")
         except Exception as e:
             await _dump(page, "nofileinput")
-            return False, "", f"上传文件失败(未找到文件输入框?): {e!r}"
+            return False, "", f"抖音选择素材失败（{type(e).__name__}），请检查上传入口和素材是否可用，未点击发布"
 
-        # 等表单编辑器挂载后先关闭引导气泡并填表，再确认上传进度条完成
+        page.on("filechooser", _fc_guard)
+        # 上传与填表分开，避免填表或选择封面干扰视频上传。
         await _notify_stage(on_stage, "已选择文件，正在等待上传和编辑表单加载…")
         edit_timeout = 120000 if media_type == "video" else 45000
-        if not await _wait_editor(page, edit_timeout):
+        editor_error = await _wait_editor(page, edit_timeout, on_stage, video=media_type == "video")
+        if editor_error:
             await _dump(page, "noeditor")
-            return False, "", ("上传后未进入编辑页(视频可能仍在转码或上传失败)。"
-                               "请在弹出的窗口里查看,或到抖音创作平台重试。")
+            return False, "", editor_error
         _log(f"已进入编辑页 url={page.url}")
         await _notify_stage(on_stage, "正在填写作品标题、简介与发布设置…")
         await human_wait(page, 800)
@@ -736,10 +724,15 @@ async def publish_douyin(mgr: BrowserManager, identity: Identity,
             return False, "", setting_err
         await human_wait(page, 600)
 
-        upload_err = await _wait_upload_complete(page, edit_timeout, on_stage=on_stage)
-        if upload_err:
-            await _dump(page, "uploaderr")
-            return False, "", upload_err
+        if media_type == "images":
+            deadline = asyncio.get_running_loop().time() + edit_timeout / 1000
+            while await _visible_any(page, _UPLOAD_BUSY_KW):
+                if asyncio.get_running_loop().time() >= deadline:
+                    return False, "", "抖音图文上传超时，未点击发布"
+                await human_wait(page, 1500)
+            error = await _visible_any(page, _UPLOAD_ERR_KW)
+            if error:
+                return False, "", f"抖音媒体上传失败（{error}），未点击发布"
 
         if cover_path and media_type == "video":
             cover_err = await _apply_douyin_cover(page, cover_path, fc_state, on_stage=on_stage)

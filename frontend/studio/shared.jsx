@@ -1,3 +1,4 @@
+import {jobResult} from "./jobResult";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import React, { useEffect, useRef, useState } from "react";
 
@@ -35,7 +36,7 @@ export const time = value => {
 export async function api(path, { method = "GET", body, headers = {}, signal } = {}) {
   const form = body instanceof FormData;
   const result = await fetch(path, {
-    method, signal,
+    method, signal: signal || AbortSignal.timeout(20000),
     headers: body !== undefined && !form ? {"Content-Type": "application/json", ...headers} : headers,
     body: body === undefined || form ? body : JSON.stringify(body),
   });
@@ -49,7 +50,7 @@ export async function api(path, { method = "GET", body, headers = {}, signal } =
       "操作未完成";
     throw Object.assign(new Error(message), {status: result.status, retryAfter: result.headers.get("retry-after")});
   }
-  return data;
+  return jobResult(result, data);
 }
 
 export function useResource(url, refresh = 0, polling = 0) {

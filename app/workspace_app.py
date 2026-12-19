@@ -10,7 +10,9 @@ from .services.lifecycle import lifespan
 def member_route(route):
     """普通工作台只开放页面需要的接口；宿主目录、代理与浏览器内核由主账号管理。"""
     path = route.path
-    if path.startswith(("/api/drafts", "/api/studio/", "/api/login/", "/api/monitors",
+    if path == "/api/accounts/{account_id}":
+        return "DELETE" in route.methods
+    if path.startswith(("/api/jobs", "/api/drafts", "/api/studio/", "/api/login/", "/api/monitors",
                         "/api/research/", "/api/topic-runs", "/api/topics", "/api/agent/channels")):
         return True
     if path.startswith("/api/contents/"):
@@ -32,6 +34,8 @@ def create_workspace_app(*, member):
     app.state.member = member
     app.add_middleware(RequestLoggingMiddleware, cfg_getter=lambda: runtime.cfg)
     register_routes(app)
+    from .workspace_jobs import router as jobs
+    app.include_router(jobs)
     if member:
         app.router.routes[:] = [route for route in app.routes if member_route(route)]
     return app

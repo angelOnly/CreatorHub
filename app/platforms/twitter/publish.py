@@ -309,6 +309,7 @@ async def publish_twitter(
     timeout_seconds: int = 180,
     on_submit: Optional[Callable[[], Any]] = None,
     on_stage: Optional[Callable[[str], Any]] = None,
+    on_page=None,
 ) -> Tuple[bool, str, str]:
     """在账号专属隔离浏览器中执行 X (Twitter) 推文发布或保存至 X 草稿箱。"""
     _ = visibility
@@ -432,6 +433,8 @@ async def publish_twitter(
 
     async def _drive(page) -> Tuple[bool, str, str]:
         nonlocal captured_url
+        if on_page:
+            on_page(page)
         page.on("request", _on_request)
         page.on("response", _on_response)
         try:

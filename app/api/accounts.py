@@ -13,7 +13,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlmodel import select
 
 from app import runtime as app_runtime
@@ -117,7 +117,7 @@ async def update_account_meta(account_id: int, body: AccountMetaUpdateIn):
 
 
 @router.get("/api/accounts")
-async def list_accounts(platform: str | None = None):
+def list_accounts(platform: str | None = None):
     from app.browser.manager import normalize_proxy
     from app.profiles import inspect_account_proxy_risk
 
@@ -576,6 +576,8 @@ async def del_account(account_id: int):
         raise HTTPException(409, "该账号有操作正在执行，请等待完成后删除")
     async with lock:
         with get_session() as s:
+            # 和 Web 进程的导入、批量绑定共用写锁，避免删号后留下孤立绑定。
+            s.execute(text("BEGIN IMMEDIATE"))
             acc = s.get(DouyinAccount, account_id)
             if acc:
                 active = active_account_task(s, account_id)

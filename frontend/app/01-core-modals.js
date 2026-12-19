@@ -109,6 +109,17 @@ function apiFetch(path, options) {
   return fetch(path, { ...options, credentials: "same-origin" });
 }
 
+async function readJobResult(r, data) {
+  if (r.status !== 202 || !data.job_id || data.status !== "queued") return data;
+  // 只查询已提交的任务，不再发送原写请求。
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    const state = await api("/api/jobs/" + data.job_id);
+    if ((state.status === "running" && state.result?.task_key) || state.status === "completed") return state.result;
+    if (!["queued", "running"].includes(state.status)) throw new Error(state.error || "任务已取消");
+  }
+}
+
 // 支持真实上传字节进度、速率与取消的 FormData 上传封装（替代无进度的 fetch 上传）。
 function apiUploadWithProgress(path, formData, { onProgress = null, signal = null } = {}) {
   return new Promise((resolve, reject) => {
@@ -146,7 +157,7 @@ function apiUploadWithProgress(path, formData, { onProgress = null, signal = nul
         if (typeof onProgress === "function") {
           try { onProgress({ loaded: 1, total: 1, percent: 100, speedBps: 0, etaSeconds: 0 }); } catch (_) {}
         }
-        resolve(body);
+        resolve(readJobResult(xhr, body));
         return;
       }
       const err = new Error(apiErrorMessage(body.detail, xhr.status));
@@ -192,7 +203,8 @@ const api = async (path, opts) => {
         error.detail = body.detail;
         throw error;
       }
-      return await r.json();
+      const data = await r.json();
+      return readJobResult(r, data);
     };
     const result = window.CreatorHubSubmissions ? await window.CreatorHubSubmissions.run(path, opts, send) : await send(opts);
     globalThis.CreatorHubWorkbench?.requestResult?.({ path, request: workbenchRequest, ok: true, method: (opts.method || "GET").toUpperCase() });

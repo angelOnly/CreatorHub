@@ -52,17 +52,32 @@ class TargetScanMixin:
                 select(MonitorTarget).where(
                     MonitorTarget.enabled == True,  # noqa: E712
                     MonitorTarget.target_kind == "creator",
-                )
+                ).order_by(MonitorTarget.id)
             ).all()
             for t in targets:
                 if self._periodic_due(t, "monitor"):
                     due.append((t.id, t.account_id))
+            first_ids = {t.id for t in targets if not t.last_scan_at}
         if due:
             ordered = _round_robin_by_account(due)
             runnable: list[int] = []
+            first_readers = set()
+            # 首次读取被限流或异常时轮换下一个目标，避免排在第一条的账号长期阻塞后续。
+            first_due = {}
+            for tid, aid in ordered:
+                if aid and tid in first_ids:
+                    first_due.setdefault(aid, []).append(tid)
+            for aid, ids in first_due.items():
+                last = self._last_first_scan.get(aid, 0)
+                first_readers.add(next((tid for tid in ids if tid > last), ids[0]))
             for tid, aid in ordered:
                 if aid and (await has_active_open_browser(aid) or self.browser.lock_for(f"acc:{aid}").locked()):
                     continue
+                # 批量启用后，同一个抓取源每轮只安排一个首次采集。
+                if aid and tid in first_ids:
+                    if tid not in first_readers:
+                        continue
+                    self._last_first_scan[aid] = tid
                 runnable.append(tid)
             if runnable:
                 await asyncio.gather(*(self.scan_target(tid) for tid in runnable))

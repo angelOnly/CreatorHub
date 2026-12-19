@@ -31,6 +31,7 @@ from app.platforms.douyin.extract import Aweme, MediaItem, PUBLIC_WORKS_METRIC_S
 from app.progress_hub import ProgressHub
 from app.services.share_native import DouyinDownloadSource
 from app.services.research_data import selection_inputs
+from app.services.source_binding import pending_lookups, identify_source
 
 
 class StudioWorkbenchTests(IsolatedAsyncioTestCase):
@@ -139,6 +140,36 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
         self.assertEqual(reads, ids[:2])
         self.assertEqual([(row["status"],row["new"]) for row in result["results"]], [("completed",2),("skipped",0)])
         self.assertEqual(result["results"][1]["reason"], "平台要求人工验证")
+
+    async def test_late_job_receipt_belongs_to_its_own_collection(self):
+        from app import workspace_jobs
+        from app.models import WorkspaceJob
+        from app.services import benchmark_collection
+        account_id = self.add_accounts()[0]
+        with get_session() as db:
+            targets = [MonitorTarget(sec_uid=str(i), account_id=account_id) for i in (1, 2)]
+            db.add_all(targets)
+            db.add(WorkspaceJob(id="first", role="browser", operation="collect", status="running"))
+            db.flush()
+            ids = [t.id for t in targets]
+            db.commit()
+        hub = ProgressHub()
+        engine = SimpleNamespace(scan_target=AsyncMock(return_value={"ok":True}), _inflight={ids[0]})
+        jobs = set()
+        with patch.object(runtime, "engine", engine), patch.object(runtime, "_background_tasks", jobs), \
+                patch.object(benchmark_collection, "progress_hub", hub), patch.object(workspace_jobs, "progress_hub", hub):
+            busy = await self.client.post(f"/api/monitors/{ids[0]}/run-now")
+            self.assertEqual(busy.status_code, 409)
+            receipts = []
+            for tid in ids:
+                reply = await self.client.post("/api/studio/collect", json={"target_ids":[tid]})
+                receipts.append(reply.json())
+                await asyncio.gather(*jobs)
+            # 第一批的观察者在第二批结束后才读取终态。
+            await workspace_jobs.follow_progress("first", receipts[0]["task_key"], json.dumps(receipts[0]))
+            result = workspace_jobs.job_detail("first")["result"]
+            self.assertEqual(result["results"][0]["target_id"], ids[0])
+            self.assertEqual(benchmark_collection.collection_status()["target_ids"], [ids[1]])
 
     async def test_douyin_work_links_and_benchmark_play_count(self):
         account_id = self.add_accounts()[0]
@@ -457,13 +488,15 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
         app = FastAPI()
         app.include_router(studio_drafts.router)
         app.include_router(publishing.router)
+        app.include_router(contents.router)
+        app.include_router(studio_data.router)
+        app.state.workers = SimpleNamespace(notify=lambda role, message: engine.nudge_publish_queue())
         transport = httpx.ASGITransport(app=partial(workers.dispatch,1))
         with start_blocking_portal() as background, patch.object(runtime,"engine",engine), \
                 patch.object(engine,"_loop",new=AsyncMock()), \
                 patch("app.engine.publish_jobs.publish_douyin",new=publisher):
-            loop = background.call(asyncio.get_running_loop)
             background.call(engine.start)
-            worker = asyncio.create_task(_serve_workspace(child,app,loop))
+            worker = asyncio.create_task(_serve_workspace(child,app))
             try:
                 self.assertTrue(await asyncio.to_thread(parent.recv))
                 async with httpx.AsyncClient(transport=transport,base_url="http://127.0.0.1:18766") as client:
@@ -474,6 +507,14 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
                         return result.json()
                     await submit("blocking-first-submit")
                     self.assertTrue(await asyncio.to_thread(started.wait,2))
+                    # 发布线程尚未释放时，切换到对标作品也应能读取列表和进度。
+                    works = "/api/contents?paginate=true&active_benchmarks=true&sort=create_desc&max_video_seconds=600&page=1&page_size=6"
+                    results = await asyncio.wait_for(asyncio.gather(*(client.get(url) for url in (
+                        works, "/api/studio/collect", "/api/studio/benchmark-metrics?ids=1",
+                        "/api/studio/own-works?page=1&page_size=6",
+                    ))), 2)
+                    self.assertEqual([r.status_code for r in results], [200] * 4)
+                    self.assertEqual(results[0].json()["page_size"], 6)
                     records = "/api/publish?draft_id=" + draft
                     tasks, shelf = await asyncio.wait_for(asyncio.gather(client.get(records),client.get("/api/drafts")),2)
                     self.assertEqual(tasks.json()[0]["live_stage"],"正在上传视频（65%）")
@@ -588,80 +629,131 @@ class StudioWorkbenchTests(IsolatedAsyncioTestCase):
         self.assertEqual(done.status_code,200,done.text)
         self.assertIn("新名",(await self.client.get("/api/studio/sources.yml")).text)
 
-    async def test_public_douyin_numbers_wait_for_a_reader_and_resolve_on_binding(self):
-        url = "/api/studio/sources-import"
-        incoming = {"sources":[
-            {"platform":"抖音","home":"THzHP666666","enabled":False},
-            {"platform":"douyin","home":"332337864","enabled":False},
-        ]}
-        with patch("app.api.monitors._resolve_douyin_number", side_effect=AssertionError("没有登录时不能请求平台")):
-            for expected in ({"added":2,"updated":0},{"added":0,"updated":2}):
-                response = await self.client.post(url, files={"file":("douyin.yml",json.dumps(incoming),"application/yaml")})
-                self.assertEqual(response.json(), expected, response.text)
+    async def test_reimport_name_after_filling_home_skips_only_that_row(self):
+        async def upload(*rows):
+            body = json.dumps({"sources":[{"platform":"bilibili", **r} for r in rows]})
+            return (await self.client.post("/api/studio/sources-import", files={"file":("list.yml",body)})).json()
+        draft = {"author":"同名"}
+        await upload(draft)
+        await upload({**draft, "home":"123456"})
+        result = await upload(draft, {"author":"新增"})
+        self.assertEqual(result, {"added":1, "updated":0, "skipped":[1]})
         rows = (await self.client.get("/api/monitors")).json()
-        self.assertEqual({row["home"] for row in rows}, {"THzHP666666","332337864"})
-        self.assertTrue(all(not row["enabled"] and not row["sec_uid"] and not row["account_id"] for row in rows))
-        monitor_id = rows[0]["id"]
-        self.assertEqual((await self.client.post(f"/api/monitors/{monitor_id}/toggle")).status_code,409)
-        account_id = self.add_accounts()[0]
-        data = {"sec_uid":"MS4wLjAB-test-resolved-id", "nickname":"平台返回昵称"}
-        with patch("app.api.monitors._resolve_douyin_number", return_value=data) as resolve:
-            bound = await self.client.put(f"/api/monitors/{monitor_id}", json={"account_id":account_id})
-            self.assertEqual(bound.status_code,200,bound.text)
-            resolve.assert_awaited_once_with(rows[0]["home"],account_id)
-        self.assertEqual(bound.json()["sec_uid"], data["sec_uid"])
-        self.assertEqual(bound.json()["account_id"], account_id)
-        self.assertFalse(bound.json()["enabled"])
+        self.assertCountEqual([(r["alias"], r["sec_uid"]) for r in rows], [("同名","123456"), ("新增","")])
 
-    async def test_batch_binding_saves_matches_and_stops_at_platform_verification(self):
-        account_id = self.add_accounts()[0]
+    async def test_rebind_preserves_author_and_excludes_paused_targets(self):
+        from app.account_lifecycle import retire_account_tasks
+        old, new, _ = self.add_accounts()
+        with get_session() as db:
+            active = MonitorTarget(sec_uid="old-author", account_id=old)
+            paused = MonitorTarget(sec_uid="paused", account_id=old, enabled=False)
+            fresh = MonitorTarget(sec_uid="new-author", enabled=False, binding_pending=True)
+            db.add_all([active, paused, fresh])
+            db.flush()
+            tid, paused_id, fresh_id = active.id, paused.id, fresh.id
+            db.add(ContentRecord(target_id=tid, aweme_id="historical"))
+            retire_account_tasks(db, old)
+            db.commit()
+        url = f"/api/monitors/{tid}"
+        changed = await self.client.put(url, json={"account_id":new, "url_or_secuid":"other",
+                                                   "enable_after_binding":True})
+        self.assertEqual(changed.status_code, 409)
+        bind = "/api/studio/sources-binding"
+        stale = await self.client.post(bind, json={"account_id":new, "target_ids":[fresh_id, paused_id]})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual((await self.client.post(bind, json={"account_id":new})).json(), {"bound":1})
+        rebound = await self.client.post(bind, json={"account_id":new, "rebind":True, "target_ids":[tid]})
+        self.assertEqual(rebound.json(), {"bound":1})
+        rows = {r["id"]:r for r in (await self.client.get("/api/monitors")).json()}
+        self.assertTrue(rows[tid]["enabled"] and rows[fresh_id]["enabled"])
+        self.assertFalse(rows[paused_id]["enabled"] or rows[paused_id]["account_id"])
+        self.assertFalse(rows[tid]["rebind_required"])
+        self.assertEqual((await self.client.get(url + "/contents")).json()[0]["source"]["name"], "old-author")
+
+    async def test_pending_sources_bind_on_their_own_platform(self):
+        url = "/api/studio/sources-import"
+        raw = """sources:
+- {platform: 哔哩哔哩, home: 'https://space.bilibili.com/123456', reader: null, enabled: true}
+- {platform: 小红书, author: 甲, home: ''}
+- {platform: 小红书, author: 乙}
+"""
+        files = {"file": ("新增.yml", raw)}
+        with patch("app.api.monitors.resolve_monitor", side_effect=AssertionError("未绑定时不访问平台")):
+            result = await self.client.post(url, files=files)
+            self.assertEqual(result.json(), {"added": 3, "updated": 0})
+        created = await self.client.post("/api/monitors", json={"platform":"shipinhao", "alias":"丙", "url_or_secuid":""})
+        self.assertEqual(created.status_code, 200, created.text)
+        rows = (await self.client.get("/api/monitors")).json()
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(not row["enabled"] and not row["account_id"] for row in rows))
+        target = next(row for row in rows if row["platform"] == "bilibili")
+        path = f"/api/monitors/{target['id']}"
+        self.assertEqual(target["sec_uid"], "123456")
         with get_session() as session:
-            rows = [MonitorTarget(platform="douyin", sec_uid="", source_home=f"test_{i}", enabled=False)
-                    for i in range(4)]
-            session.add_all(rows)
+            reader = DouyinAccount(platform="bilibili", nickname="测试", status="active")
+            session.add(reader)
             session.flush()
-            ids = [row.id for row in rows]
+            rid = reader.id
             session.commit()
+        self.assertEqual(pending_lookups(), [])
+        self.assertTrue((await self.client.get("/api/monitors?platform=bilibili")).json()[0]["enabled"])
+        repeat = await self.client.post(url, files=files)
+        self.assertEqual(repeat.json(), {"added":0, "updated":3})
+        row = (await self.client.get("/api/monitors?platform=bilibili")).json()[0]
+        self.assertTrue(row["enabled"])
+        self.assertEqual(row["account_id"], rid)
 
-        entered, release = asyncio.Event(), asyncio.Event()
-        tried = []
-        sec_uid = "MS4wLjAB-test-batch-resolved-id"
+    async def test_batch_binding_and_background_failure_isolation(self):
+        first, second, _ = self.add_accounts()
+        url = "/api/studio/sources-import"
+        homes = ["test_one", "test_two", "test_three"]
+        incoming = {"sources":[{"platform":"抖音","home":home} for home in homes]}
+        incoming["sources"].append({"platform":"抖音", "home":"paused", "enabled":False})
+        with patch("app.api.monitors._resolve_douyin_number") as lookup:
+            response = await self.client.post(url, files={"file":("douyin.yml",json.dumps(incoming))})
+            self.assertEqual(response.json()["added"], 4)
+            self.assertEqual(pending_lookups(), [])
+            rows = (await self.client.get("/api/monitors")).json()
+            ids = [row["id"] for row in rows if row["home"] in homes]
+            response = await self.client.post("/api/studio/sources-binding",
+                json={"account_id": second, "target_ids":ids})
+            self.assertEqual(response.json(), {"bound":3})
+            lookup.assert_not_awaited()
+            lookup.side_effect = [HTTPException(422, "未匹配"), {"sec_uid":"MS4wLjAB-test-resolved-id"}]
+            await identify_source(*pending_lookups()[0])
+            await identify_source(*pending_lookups()[0])
+            lookup.assert_awaited_with("test_two",second)
+        work = pending_lookups()[0]
+        async def pause_before_result(*args):
+            await self.client.post(f"/api/monitors/{work[0]}/toggle")
+            return {"sec_uid":"MS4wLjAB-test-late-result"}
+        with patch("app.api.monitors._resolve_douyin_number", side_effect=pause_before_result):
+            await identify_source(*work)
+        self.assertEqual(pending_lookups(), [])
+        rows = {r["home"]:r for r in (await self.client.get("/api/monitors")).json()}
+        self.assertEqual(rows["test_one"]["last_error"],"未匹配")
+        self.assertTrue(rows["test_two"]["enabled"])
+        self.assertFalse(rows["test_three"]["enabled"])
+        self.assertFalse(rows["paused"]["account_id"])
 
-        async def lookup(number, reader):
-            self.assertEqual(reader, account_id)
-            tried.append(number)
-            if number == "test_0":
-                entered.set()
-                await release.wait()
-                if tried.count(number) < 3:
-                    raise HTTPException(429, "等待读取间隔", headers={"Retry-After": "1"})
-                return {"sec_uid": sec_uid, "nickname": "已识别"}
-            if number == "test_1":
-                raise HTTPException(422, "未找到完全匹配的抖音号")
-            raise HTTPException(409, "抖音要求验证")
-
-        jobs = set()
-        url = "/api/studio/sources-binding"
-        with patch.object(runtime, "engine", object()), patch.object(runtime, "_background_tasks", jobs), \
-                patch.object(studio_data, "progress_hub", ProgressHub()), \
-                patch("app.api.monitors._resolve_douyin_number", side_effect=lookup):
-            body = {"account_id": account_id, "target_ids": ids, "enable": True}
-            response = await self.client.post(url, json=body)
-            self.assertEqual(response.status_code, 202, response.text)
-            await entered.wait()
-            snapshot = (await self.client.get(url)).json()
-            self.assertEqual((snapshot["active_home"], snapshot["current"]), ("test_0", 0))
-            self.assertEqual((await self.client.post(url, json=body)).status_code, 409)
-            release.set()
-            await asyncio.gather(*jobs)
-            result = (await self.client.get(url)).json()
-        self.assertEqual(tried, ["test_0", "test_0", "test_0", "test_1", "test_2"])
-        self.assertEqual((result["status"], result["current"], result["total"]), ("failed", 3, 4))
-        self.assertEqual([row["status"] for row in result["results"]], ["bound", "unmatched", "blocked"])
-        with get_session() as session:
-            bound = session.get(MonitorTarget, ids[0])
-            self.assertEqual((bound.sec_uid, bound.account_id, bound.enabled), (sec_uid, account_id, True))
-            self.assertFalse(session.get(MonitorTarget, ids[-1]).sec_uid)
-        exported = (await self.client.get("/api/studio/sources.yml")).text
-        self.assertIn(f"home: https://www.douyin.com/user/{sec_uid}", exported)
-
+    async def test_import_100_without_platform_lookup(self):
+        rid = self.add_accounts()[0]
+        incoming = [{"platform":"抖音", "home":f"https://www.douyin.com/user/MS4wLjAB{n:025d}", "reader":rid}
+                    for n in range(99)]
+        incoming.append({"platform":"抖音","home":"public123","reader":rid})
+        with patch("app.api.monitors.resolve_monitor", side_effect=AssertionError("导入不得联网")):
+            response = await self.client.post("/api/studio/sources-import",
+                files={"file":("新增.yml",json.dumps({"sources":incoming}))})
+            self.assertEqual(response.json(), {"added":100, "updated":0})
+        rows = (await self.client.get("/api/monitors")).json()
+        self.assertEqual(sum(row["enabled"] for row in rows), 99)
+        self.assertEqual(pending_lookups()[0][2], "public123")
+        # 同一账号第一条未成功也应轮换，不让其余首次采集一直排队。
+        engine = SimpleNamespace(_last_first_scan={}, _periodic_due=lambda *_: True,
+            browser=SimpleNamespace(lock_for=lambda _:asyncio.Lock()), scan_target=AsyncMock())
+        with patch("app.services.login_sessions.has_active_open_browser", return_value=False):
+            await MonitorEngine._scan_once(engine)
+            await MonitorEngine._scan_once(engine)
+        calls = engine.scan_target.await_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[0].args, calls[1].args)

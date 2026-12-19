@@ -451,6 +451,7 @@ async def publish_kuaishou(mgr: BrowserManager, identity: Identity,
                            cover_path: str = "", save_as_draft: bool = False,
                            on_submit: Callable[[], object | Awaitable[object]] | None = None,
                            on_stage: Callable[[str], object | Awaitable[object]] | None = None,
+                           on_page=None,
                            ) -> Tuple[bool, str, str]:
     """发布一条快手作品（支持自定义视频封面与存草稿），返回 ``(ok, result_url, error)``。"""
     files = [str(Path(path).resolve()) for path in media_paths
@@ -466,6 +467,8 @@ async def publish_kuaishou(mgr: BrowserManager, identity: Identity,
 
     ctx = await mgr.open_headed(identity)
     page = await ctx.new_page()
+    if on_page:
+        on_page(page)
     ok, result_url, error = False, "", ""
     submitted = {"clicked": False}
     publish_response = {"seen": False, "ok": False, "message": "", "url": ""}

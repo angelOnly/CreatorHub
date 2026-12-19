@@ -9,7 +9,6 @@ from pathlib import Path
 import socket
 import struct
 
-from anyio.from_thread import start_blocking_portal
 from starlette.responses import JSONResponse
 
 log = logging.getLogger(__name__)
@@ -50,18 +49,7 @@ async def serve_request(app, sock):
         writer.close()
 
 
-def _studio_request(scope):
-    # 只把不操作浏览器的工作台请求分离出来。页面、账号锁和调度仍归同一引擎。
-    path = scope["path"]
-    return scope["type"] == "http" and (
-        path == "/api/drafts" or path.startswith("/api/drafts/") or path == "/api/inbox"
-        or (scope["method"] == "GET" and path in {
-            "/api/publish", "/api/accounts", "/api/risk-control/accounts", "/api/monitors", "/api/topics",
-        })
-    )
-
-
-async def _serve_workspace(control, app, engine_loop):
+async def _serve_workspace(control, app, jobs=None):
     tasks = set()
     control.send(True)
     try:
@@ -69,16 +57,22 @@ async def _serve_workspace(control, app, engine_loop):
             message = await asyncio.to_thread(control.recv)
             if message is None:
                 break
-            sock, studio = message
-            request = serve_request(app, sock)
-            if studio:
-                task = asyncio.create_task(request)
+            if message[0] == "publish":
+                from app import runtime
+                runtime.engine.nudge_publish_queue()
+            elif message[0] == "reload_settings":
+                from app.services.lifecycle import reload_workspace_settings
+                reload_workspace_settings()
+            elif message[0] == "login_read":
+                from app import runtime
+                runtime.login_tasks.pop(message[1], None)
+            elif message[0] == "job":
+                jobs.put_nowait(message[1:])
             else:
-                # 提交到浏览器所在的循环，不等待该循环空闲才接收下一次网页请求。
-                task = asyncio.wrap_future(asyncio.run_coroutine_threadsafe(request, engine_loop))
-            tasks.add(task)
-            task.add_done_callback(tasks.discard)
-    except EOFError:
+                task = asyncio.create_task(serve_request(app, message[1]))
+                tasks.add(task)
+                task.add_done_callback(tasks.discard)
+    except (EOFError, OSError):
         pass
     finally:
         for task in tasks:
@@ -86,7 +80,65 @@ async def _serve_workspace(control, app, engine_loop):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def worker_main(control, workspace):
+async def _publish_progress(control):
+    from app import runtime
+    from app.progress_hub import progress_hub
+    previous = {}
+    logins = {}
+    while True:
+        current = {item["task_key"]: item for item in progress_hub.snapshot()}
+        changed = [v for k, v in current.items() if previous.get(k) != v]
+        removed = list(previous.keys() - current.keys())
+        # 扫码状态仅在工作区内存内转发，不进入通用任务表和进度列表。
+        login_updates = {k: v for k, v in runtime.login_tasks.items() if logins.get(k) != v}
+        # 发送期间登录可能已完成，下一轮必须对照本次实际发送的状态。
+        logins = runtime.login_tasks.copy()
+        if changed or removed or login_updates:
+            await asyncio.to_thread(control.send, (changed, removed, login_updates))
+        previous = current
+        await asyncio.sleep(.4)
+
+
+async def _run(control, member, role):
+    from app import runtime, workspace_jobs
+    from app.db import init_db
+    from app.workspace_app import create_workspace_app
+    from app.services.lifecycle import content_lifespan
+    from app.progress_hub import progress_hub
+    app = create_workspace_app(member=member)
+    if role == "web":
+        from app.worker_routes import connect_routes
+        from app.services.lifecycle import reload_workspace_settings
+        init_db(runtime.cfg.db_path)
+        workspace_jobs.recover_web()
+        reload_workspace_settings()
+        progress_hub.bind_loop(asyncio.get_running_loop())
+        pool = Workspaces(Path.cwd(), member=member)
+        app.state.workers = pool
+        connect_routes(app, pool)
+        pool.start()
+        try:
+            await _serve_workspace(control, app)
+        finally:
+            await pool.close()
+        return
+
+    lifespan = content_lifespan if role == "content" else app.router.lifespan_context
+    async with lifespan(app):
+        queue = asyncio.Queue()
+        for job_id in workspace_jobs.recover(role):
+            queue.put_nowait((job_id, None))
+        consumers = [asyncio.create_task(workspace_jobs.consume(app, role, queue)) for _ in range(2)]
+        reporter = asyncio.create_task(_publish_progress(control))
+        try:
+            await _serve_workspace(control, app, queue)
+        finally:
+            for task in [reporter, *consumers]:
+                task.cancel()
+            await asyncio.gather(reporter, *consumers, return_exceptions=True)
+
+
+def worker_main(control, workspace, role, member):
     if workspace is not None:
         workspace.mkdir(parents=True, exist_ok=True)
         os.chdir(workspace)
@@ -96,22 +148,74 @@ def worker_main(control, workspace):
                     "CREATORHUB_CHANNELS_CDP_ENDPOINT", "CREATORHUB_CHANNELS_CDP_ENDPOINT_FILE",
                     "DEEPSEEK_API_KEY"):
             os.environ.pop(key, None)
-    from app.workspace_app import create_workspace_app
-    app = create_workspace_app(member=workspace is not None)
-
     try:
-        with start_blocking_portal() as engine:
-            with engine.wrap_async_context_manager(app.router.lifespan_context(app)):
-                asyncio.run(_serve_workspace(control, app, engine.call(asyncio.get_running_loop)))
+        asyncio.run(_run(control, member, role))
     finally:
         control.close()
 
 
 class Workspaces:
-    def __init__(self, directory):
+    def __init__(self, directory, *, member=None):
         self.root = Path(directory)
         self.workers = {}
         self.locks = {}
+        self.writes = {}
+        self.member = member
+        self.services = []
+        self.progress_roles = {}
+
+    def start(self):
+        self.loop = asyncio.get_running_loop()
+        for role in ("browser", "content"):
+            self.services.append(asyncio.create_task(self._supervise(role)))
+
+    async def _supervise(self, role):
+        from app import runtime
+        from app.progress_hub import progress_hub
+        while True:
+            keys = set()
+            try:
+                control = await self.worker(role)
+                while True:
+                    changed, removed, logins = await asyncio.to_thread(control.recv)
+                    runtime.login_tasks.update(logins)
+                    for item in changed:
+                        key = item.pop("task_key")
+                        keys.add(key)
+                        self.progress_roles[key] = role
+                        progress_hub.upsert(key, **item)
+                    for key in removed:
+                        keys.discard(key)
+                        self.progress_roles.pop(key, None)
+                        progress_hub.remove(key)
+            except (EOFError, OSError, RuntimeError):
+                log.warning("%s 进程已断开，将重新启动", role)
+                from app.workspace_jobs import interrupt_private
+                await asyncio.to_thread(interrupt_private, role)
+            finally:
+                if role == "browser":
+                    runtime.login_tasks.clear()
+                for key in keys:
+                    self.progress_roles.pop(key, None)
+                    progress_hub.remove(key)
+            await asyncio.sleep(1)
+
+    async def send(self, uid, message):
+        # 进程管道有背压，同一管道串行写入，不能在 Web 事件循环内阻塞。
+        async with self.writes.setdefault(uid, asyncio.Lock()):
+            control = await self.worker(uid)
+            await asyncio.to_thread(control.send, message)
+
+    def notify(self, role, message):
+        async def deliver():
+            try:
+                await self.send(role, message)
+            except (OSError, EOFError, RuntimeError):
+                log.exception("后台通知失败")
+                if message[0] == "job":
+                    from app.workspace_jobs import delivery_failed
+                    await asyncio.to_thread(delivery_failed, message[1])
+        self.loop.call_soon_threadsafe(lambda: asyncio.create_task(deliver()))
 
     async def worker(self, uid):
         async with self.locks.setdefault(uid, asyncio.Lock()):
@@ -123,8 +227,11 @@ class Workspaces:
                 existing[0].join()
             ctx = multiprocessing.get_context("spawn")
             parent, child = ctx.Pipe()
-            folder = None if uid == 1 else self.root / "workspaces" / str(uid)
-            proc = ctx.Process(target=worker_main, args=(child, folder), name=f"Studio-{uid}")
+            role = "web" if self.member is None else uid
+            member = uid != 1 if role == "web" else self.member
+            folder = self.root / "workspaces" / str(uid) if role == "web" and member else None
+            proc = ctx.Process(target=worker_main, args=(child, folder, role, member),
+                               name=f"Studio-{uid}")
             proc.start()
             child.close()
             try:
@@ -140,9 +247,12 @@ class Workspaces:
             return parent
 
     async def close(self):
+        for task in self.services:
+            task.cancel()
+        await asyncio.gather(*self.services, return_exceptions=True)
         for proc, control in self.workers.values():
             with suppress(OSError):
-                control.send(None)
+                await asyncio.to_thread(control.send, None)
             control.close()
         for proc, _ in self.workers.values():
             await asyncio.to_thread(proc.join, 30)
@@ -153,10 +263,9 @@ class Workspaces:
     async def dispatch(self, uid, scope, receive, send):
         started = False
         try:
-            control = await self.worker(uid)
             local, remote = socket.socketpair()
             try:
-                control.send((remote, _studio_request(scope)))
+                await self.send(uid, ("request", remote))
             except BaseException:
                 local.close()
                 raise

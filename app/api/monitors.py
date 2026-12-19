@@ -7,10 +7,11 @@ import math
 import os
 from pathlib import Path
 import re
+import uuid
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field as PydanticField
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, text
 from sqlmodel import select
 
 from app import runtime as app_runtime
@@ -34,6 +35,7 @@ from app.risk import OperationKind, RiskCategory, classify_platform_error
 from app.services import collections as collections_service
 from app.services import contents as contents_service
 from app.services import metadata as metadata_service
+from app.services.source_binding import configure_binding, local_creator, readers_by_platform
 from app.submissions import replay_if_exists, submit_once
 from app.transport_matrix import douyin_client_environment
 
@@ -66,6 +68,7 @@ class TargetIn(BaseModel):
 
 
 class TargetUpdate(BaseModel):
+    enable_after_binding: bool = False
     url_or_secuid: str | None = None
     download_dir: str | None = None
     interval_seconds: int | None = None
@@ -312,6 +315,10 @@ async def resolve_monitor(body: TargetIn):
         if not sec_uid:
             raise HTTPException(400, "无法解析 sec_uid,请粘贴完整分享文案、主页链接 / v.douyin.com 短链 / sec_uid")
 
+    return platform, sec_uid, xsec_token, nickname, avatar, ""
+
+
+def monitor_directory(body):
     dl = _download_directory(body.download_dir)
     if not 1 <= body.interval_seconds <= 86400:
         raise HTTPException(400, "监控间隔须为 1~86400 秒")
@@ -329,55 +336,36 @@ async def resolve_monitor(body: TargetIn):
             Path(dl).expanduser().mkdir(parents=True, exist_ok=True)
         except Exception as e:
             raise HTTPException(400, f"下载目录不可用: {e}")
-    return platform, sec_uid, xsec_token, nickname, avatar, dl
+    return dl
 
 
-def build_monitor(s, body, resolved, *, exclude_id=None):
-    platform, sec_uid, xsec_token, nickname, avatar, dl = resolved
-    if platform in {"douyin", "xhs", "rednote", "tiktok", "instagram", "twitter", "facebook", "youtube"}:
-        platform_name = {
-            "douyin": "抖音",
-            "xhs": "小红书",
-            "rednote": "海外小红书",
-            "tiktok": "TikTok",
-            "instagram": "Instagram",
-            "twitter": "Twitter",
-            "facebook": "Facebook",
-            "youtube": "YouTube",
-        }.get(platform, platform)
-        if not body.account_id:
-            raise HTTPException(
-                400, f"{platform_name}主页作品监控必须选择已登录账号")
-        monitor_acc = s.get(DouyinAccount, body.account_id)
-        if (not monitor_acc or monitor_acc.platform != platform
-                or monitor_acc.status != "active"):
-            raise HTTPException(400, f"所选{platform_name}账号不存在或登录态已失效")
-        if (platform in {"xhs", "rednote", "tiktok", "instagram", "twitter", "facebook", "youtube"}
-                and not (monitor_acc.storage_state
-                         or monitor_acc.creator_storage_state
-                         or monitor_acc.cookie)):
-            raise HTTPException(400, f"所选 {platform_name} 账号缺少登录会话，请重新登录")
-    elif body.account_id:
-        monitor_acc = s.get(DouyinAccount, body.account_id)
-        if not monitor_acc or monitor_acc.platform != platform:
-            raise HTTPException(400, "所选账号不存在或与监控平台不匹配")
+def find_source(session, platform, home, alias="", *, lookup_home=True):
+    query = select(MonitorTarget).where(MonitorTarget.target_kind == "creator", MonitorTarget.platform == platform)
+    if not home:
+        # 只有名称的草稿只能匹配同名空白草稿，不能据此覆盖真实主页。
+        query = query.where(MonitorTarget.source_home == "", MonitorTarget.sec_uid == "", MonitorTarget.alias == alias)
+    elif lookup_home:
+        query = query.where((MonitorTarget.source_home == home) | (MonitorTarget.sec_uid == home))
     else:
-        monitor_acc = None
-    if (
-        monitor_acc is not None
-        and str(monitor_acc.account_role or "hybrid").strip().lower() == "publish"
-        and not (
-            (monitor_acc.sec_uid and monitor_acc.sec_uid == sec_uid)
-            or (monitor_acc.uid and monitor_acc.uid == sec_uid)
-            or (monitor_acc.douyin_id and monitor_acc.douyin_id == sec_uid)
-        )
-    ):
-        raise HTTPException(
-            400,
-            "该账号角色设为「发布主号 (publish)」，禁止绑定外部竞品主页监控以免高频巡检牵连主号；请改选「仅采集号 (crawler)」或「混合号 (hybrid)」",
-        )
-    _ensure_creator_monitor_available(
-        s, platform=platform, sec_uid=sec_uid, account_id=body.account_id, exclude_id=exclude_id)
+        query = query.where(MonitorTarget.sec_uid == home)
+    rows = session.exec(query.limit(2)).all()
+    if len(rows) > 1:
+        raise HTTPException(409, "此主页匹配了多条旧订阅，请先在账号管理中确认")
+    return rows[0] if rows else None
+
+
+def build_monitor(s, body):
+    platform = body.platform
+    if platform not in MONITOR_PLATFORMS or body.target_kind != "creator":
+        raise HTTPException(422, "请选择支持的对标平台和创作者主页")
+    home = body.url_or_secuid.strip()
+    alias = metadata_service._meta_text(body.alias, 60)
+    if not home and not alias:
+        raise HTTPException(422, "请填写创作者主页或名称")
+    sec_uid, xsec_token = local_creator(platform, home)
+    if find_source(s, platform, home, alias) or (sec_uid and find_source(s, platform, sec_uid)):
+        raise HTTPException(409, "对标账号已存在，请在列表中绑定")
+    dl = monitor_directory(body)
     q = body.video_quality.strip()
     if q and q not in metadata_service.QUALITY_CHOICES:
         raise HTTPException(400, f"画质取值无效: {q}")
@@ -388,9 +376,7 @@ def build_monitor(s, body, resolved, *, exclude_id=None):
         raise HTTPException(400, "首次回填数须为 -1(尽可能全量)或 0~1000")
     t = MonitorTarget(platform=platform, target_kind="creator", keyword="",
                       sec_uid=sec_uid, xsec_token=xsec_token, source_home=body.url_or_secuid.strip(),
-                      nickname=nickname,
-                      avatar=avatar,
-                      alias=metadata_service._meta_text(body.alias, 60),
+                      alias=alias,
                       group_name=metadata_service._meta_text(body.group_name, 40),
                       tags=metadata_service._dump_meta_tags(metadata_service._meta_tags(body.tags)),
                       account_id=body.account_id or None,
@@ -410,6 +396,7 @@ def build_monitor(s, body, resolved, *, exclude_id=None):
                           metadata_service._meta_tags(body.include_keywords)),
                       exclude_keywords=metadata_service._dump_meta_tags(
                           metadata_service._meta_tags(body.exclude_keywords)))
+    configure_binding(t, readers_by_platform(s), True, body.account_id)
     return t
 
 
@@ -419,10 +406,9 @@ async def add_monitor(body: TargetIn, request: Request = None):
         replay = replay_if_exists(session, request=request, scope="monitor", body=body)
         if replay is not None:
             return replay
-    resolved = await resolve_monitor(body)
     with get_session() as s:
         def create():
-            t = build_monitor(s, body, resolved)
+            t = build_monitor(s, body)
             s.add(t)
             s.flush()
             return _target_dict(t)
@@ -433,25 +419,8 @@ async def add_monitor(body: TargetIn, request: Request = None):
 
 @router.put("/api/monitors/{tid}")
 async def update_monitor(tid: int, body: TargetUpdate):
-    return await save_monitor_update(tid, body)
-
-
-async def save_monitor_update(tid: int, body: TargetUpdate, *, enable_after_binding: bool | None = None):
     with get_session() as s:
-        pending = s.get(MonitorTarget, tid)
-        unresolved = bool(pending and pending.platform == "douyin" and not pending.sec_uid)
-        source_home = pending.source_home if unresolved else ""
-    resolved = None
-    if enable_after_binding is not None and not unresolved:
-        raise HTTPException(422, "对标已识别或已删除，本次跳过")
-    if body.url_or_secuid is not None and not unresolved:
-        raise HTTPException(409, "仅待识别的抖音对标账号可以更换主页入口")
-    if unresolved and body.account_id is not None:
-        resolved = await resolve_monitor(TargetIn(platform="douyin", url_or_secuid=body.url_or_secuid or source_home,
-                                                   account_id=body.account_id))
-    elif body.url_or_secuid is not None:
-        raise HTTPException(422, "更换主页入口时请选择抓取账号")
-    with get_session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
         t = s.get(MonitorTarget, tid)
         if not t:
             raise HTTPException(404)
@@ -519,42 +488,24 @@ async def save_monitor_update(tid: int, body: TargetUpdate, *, enable_after_bind
             t.include_keywords = metadata_service._dump_meta_tags(metadata_service._meta_tags(body.include_keywords))
         if body.exclude_keywords is not None:
             t.exclude_keywords = metadata_service._dump_meta_tags(metadata_service._meta_tags(body.exclude_keywords))
-        if body.account_id is not None:
-            if resolved:
-                if t.source_home != source_home or t.sec_uid:
-                    raise HTTPException(409, "对标账号已变更，请重新打开")
-                _, t.sec_uid, t.xsec_token, t.nickname, t.avatar, _ = resolved
-                if body.url_or_secuid:
-                    t.source_home = body.url_or_secuid.strip()
-            acc = s.get(DouyinAccount, body.account_id)
-            if not acc or acc.platform != t.platform or acc.status != "active":
-                raise HTTPException(400, "账号不存在、登录态失效或与监控平台不匹配")
-            if (t.platform in {"xhs", "rednote", "tiktok", "instagram", "twitter", "facebook", "youtube"}
-                    and not (acc.storage_state or acc.creator_storage_state or acc.cookie)):
-                pname_t = {
-                    "xhs": "小红书", "rednote": "海外小红书",
-                    "instagram": "Instagram", "twitter": "Twitter",
-                    "facebook": "Facebook", "youtube": "YouTube",
-                }.get(t.platform, "TikTok")
-                raise HTTPException(400, f"所选 {pname_t} 账号缺少登录会话，请重新登录")
-            if (
-                str(acc.account_role or "hybrid").strip().lower() == "publish"
-                and not (
-                    (acc.sec_uid and acc.sec_uid == t.sec_uid)
-                    or (acc.uid and acc.uid == t.sec_uid)
-                    or (acc.douyin_id and acc.douyin_id == t.sec_uid)
-                )
-            ):
-                raise HTTPException(
-                    400,
-                    "该账号角色设为「发布主号 (publish)」，禁止绑定外部竞品主页监控以免高频巡检牵连主号；请改选「仅采集号 (crawler)」或「混合号 (hybrid)」",
-                )
-            _ensure_creator_monitor_available(
-                s, platform=t.platform, sec_uid=t.sec_uid,
-                account_id=body.account_id, exclude_id=t.id)
-            t.account_id = body.account_id
-            if resolved and enable_after_binding:
-                t.enabled = True
+        if body.url_or_secuid is not None:
+            home = body.url_or_secuid.strip()
+            if home != (t.source_home or t.sec_uid):
+                # 历史作品按订阅编号归属，解绑抓取源不能改变作者身份。
+                if t.sec_uid:
+                    raise HTTPException(409, "已识别的对标不能更换主页，请另行添加新博主")
+                if not home:
+                    raise HTTPException(422, "请填写创作者主页或账号 ID")
+                t.sec_uid, t.xsec_token = local_creator(t.platform, home)
+                t.source_home = home
+        if body.account_id is not None or body.url_or_secuid is not None or body.enable_after_binding:
+            if t.rebind_required and body.enable_after_binding and body.account_id is None:
+                raise HTTPException(409, "原抓取源已删除，请重新选择抓取账号")
+            requested = body.enable_after_binding or t.enabled or t.binding_pending
+            configure_binding(t, readers_by_platform(s), requested, body.account_id)
+            if t.sec_uid:
+                _ensure_creator_monitor_available(
+                    s, platform=t.platform, sec_uid=t.sec_uid, account_id=t.account_id, exclude_id=t.id)
         if body.alias is not None:
             t.alias = metadata_service._meta_text(body.alias, 60)
         if body.group_name is not None:
@@ -566,7 +517,7 @@ async def save_monitor_update(tid: int, body: TargetUpdate, *, enable_after_bind
 
 
 @router.get("/api/monitors")
-async def list_monitors(platform: str | None = None):
+def list_monitors(platform: str | None = None):
     with get_session() as s:
         q = select(MonitorTarget)
         if platform:
@@ -586,11 +537,16 @@ async def list_monitors(platform: str | None = None):
 @router.post("/api/monitors/{tid}/toggle")
 async def toggle_monitor(tid: int):
     with get_session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
         t = s.get(MonitorTarget, tid)
         if not t:
             raise HTTPException(404)
-        if t.platform == "douyin" and not t.enabled and not (t.account_id and t.sec_uid):
-            raise HTTPException(409, "先绑定抖音抓取源并识别主页，再启用监控")
+        if t.binding_pending:
+            t.binding_pending = False
+            s.commit()
+            return {"enabled": False}
+        if not t.enabled and not (t.account_id and t.sec_uid):
+            raise HTTPException(409, "先绑定同平台抓取源并识别主页，再启用监控")
         if (t.target_kind or "creator") != "creator" and not t.enabled:
             raise HTTPException(400, "历史关键词监控已下线，无法重新启用；按关键词搜索请使用「关键词采集」")
         t.enabled = not t.enabled
@@ -599,15 +555,15 @@ async def toggle_monitor(tid: int):
 
 
 @router.post("/api/monitors/{tid}/run-now")
-async def run_now(tid: int, async_mode: bool = False):
+async def run_now(tid: int):
     if not app_runtime.engine:
         raise HTTPException(503, "引擎未就绪")
     with get_session() as s:
         target = s.get(MonitorTarget, tid)
         if not target:
             raise HTTPException(404, "监控目标不存在")
-        if target.platform == "douyin" and not (target.account_id and target.sec_uid):
-            raise HTTPException(409, "先绑定抖音抓取源并识别主页，再采集")
+        if not (target.account_id and target.sec_uid):
+            raise HTTPException(409, "先绑定同平台抓取源并识别主页，再采集")
         if (target.target_kind or "creator") != "creator":
             raise HTTPException(400, "历史关键词监控已下线，无法继续抓取；按关键词搜索请使用「关键词采集」")
         label = (
@@ -619,12 +575,12 @@ async def run_now(tid: int, async_mode: bool = False):
         platform = str(target.platform or "")
         account_id = target.account_id
         backfill_count = int(target.initial_backfill_count or 0)
-    if not async_mode:
-        return await app_runtime.engine.scan_target(tid)
-
-    task_key = f"monitor_scan:{tid}"
-    if tid in getattr(app_runtime.engine, "_inflight", set()):
-        return {"ok": True, "queued": True, "async": True, "already_running": True, "task_key": task_key}
+    prefix = f"monitor_scan:{tid}:"
+    # 自动扫描没有手动任务回执，不能借用上一次的完成结果。
+    if tid in getattr(app_runtime.engine, "_inflight", set()) or any(
+            row["status"] == "running" for row in progress_hub.active_by_prefix(prefix).values()):
+        raise HTTPException(409, "该对标正在采集，请等待本轮结束")
+    task_key = prefix + uuid.uuid4().hex
 
     progress_hub.upsert(
         task_key,
@@ -718,7 +674,7 @@ async def run_now(tid: int, async_mode: bool = False):
     bg_task = asyncio.create_task(_runner())
     app_runtime._background_tasks.add(bg_task)
     bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
-    return {"ok": True, "queued": True, "async": True, "task_key": task_key}
+    return {"ok": True, "queued": True, "task_key": task_key}
 
 
 class TargetBatchDeleteIn(BaseModel):
@@ -769,7 +725,8 @@ def _target_dict(t: MonitorTarget) -> dict:
         "sec_uid": t.sec_uid, "home": t.source_home or t.sec_uid, "nickname": nickname, "avatar": t.avatar,
         "alias": t.alias, "group_name": t.group_name,
         "tags": metadata_service._load_meta_tags(t.tags),
-        "enabled": t.enabled, "interval_seconds": t.interval_seconds,
+        "enabled": t.enabled, "binding_pending": t.binding_pending, "rebind_required": t.rebind_required,
+        "interval_seconds": t.interval_seconds,
         "initial_backfill_count": t.initial_backfill_count,
         "download_dir": t.download_dir, "video_quality": t.video_quality,
         "download_enabled": t.download_enabled, "media_filter": t.media_filter,

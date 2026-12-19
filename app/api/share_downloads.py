@@ -612,63 +612,6 @@ async def _process_one_share_link(
     return item
 
 
-@router.post("/api/share-download")
-async def share_download(body: ShareDownloadIn):
-    """解析分享文案，并下载媒体/封面/字幕/元数据，或只读取作品信息（同步兼容接口）。"""
-    normalized, links, selected, output_root = _prepare_share_context(body)
-
-    cookie_file = ""
-    try:
-        from app.browser.manager import normalize_proxy
-        cookie_file, account_proxy, account_ua = share_downloads_service._write_account_cookie_file(body.account_id)
-        req_proxy = body.proxy.strip()
-        proxy_override_warning = ""
-        if body.account_id is not None and req_proxy and normalize_proxy(req_proxy) != normalize_proxy(account_proxy):
-            proxy_override_warning = "提醒：本次下载使用了与所选账号绑定环境不同的临时代理出口，请注意跨 IP 登录态关联风险"
-            proxy = req_proxy
-        else:
-            proxy = account_proxy if body.account_id is not None else req_proxy
-        if not proxy:
-            with get_session() as s_pool:
-                from app.profiles import _pool_urls
-                pool_candidates = _pool_urls(s_pool, app_runtime.cfg)
-                if pool_candidates and body.account_id is None:
-                    proxy = pool_candidates[0]
-        user_agent = account_ua or app_runtime.cfg.engine.user_agent
-        downloader = ShareDownloader(
-            output_root,
-            user_agent=user_agent,
-            timeout=app_runtime.cfg.engine.request_timeout_seconds,
-        )
-        results = []
-        async with app_runtime._share_download_sem:
-            for link in selected:
-                item = await _process_one_share_link(
-                    link,
-                    body=body,
-                    output_root=output_root,
-                    downloader=downloader,
-                    proxy=proxy,
-                    user_agent=user_agent,
-                    cookie_file=cookie_file,
-                    proxy_override_warning=proxy_override_warning,
-                )
-                results.append(item)
-    finally:
-        if cookie_file:
-            try:
-                Path(cookie_file).unlink(missing_ok=True)
-            except OSError:
-                pass
-
-    return {
-        "ok": bool(results) and all(item.get("ok") for item in results),
-        "normalized_text": normalized,
-        "links": [item.to_dict() for item in links],
-        "results": results,
-    }
-
-
 def _sync_share_job_to_hub(job: dict[str, Any], *, immediate: bool = False) -> None:
     items = job.get("items") or []
     total_links = max(1, len(items))

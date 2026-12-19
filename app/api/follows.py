@@ -398,11 +398,6 @@ async def _sync_follows_impl(account_id: int, direction: str = "following",
                                  if transport else "browser")}
 
 
-@router.post("/api/accounts/{account_id}/follows/sync")
-async def sync_follows(account_id: int, direction: str = "following"):
-    return await _sync_follows_impl(account_id, direction)
-
-
 def _follow_sync_job_view(job: dict) -> dict:
     view = dict(job)
     expected = max(0, int(view.get("expected_total") or 0))

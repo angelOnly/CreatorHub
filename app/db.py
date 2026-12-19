@@ -149,7 +149,7 @@ def _auto_migrate(engine):
                 existing_indexes.add(index.name)
 
 
-def init_db(db_path: str):
+def connect_db(db_path: str):
     global _engine
     _engine = create_engine(
         f"sqlite:///{db_path}",
@@ -169,6 +169,12 @@ def init_db(db_path: str):
             pass
         finally:
             cursor.close()
+    return _engine
+
+
+def init_db(db_path: str):
+    # 仅工作区 Web 进程负责建表，子进程只建立自己的连接池。
+    connect_db(db_path)
     inspector = inspect(_engine)
     legacy_schedules = inspector.has_table("publishtask") and (
         "scheduled_at_is_utc" not in {

@@ -5,6 +5,7 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Literal
 import logging
+import uuid
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -80,7 +81,7 @@ async def account_work_metrics(work_id: int, limit: int = 100):
 
 
 @router.post("/api/accounts/{account_id}/works/sync")
-async def sync_account_works(account_id: int, async_mode: bool = False):
+async def sync_account_works(account_id: int):
     """打开账号自己的主页,拦截抓取本账号已发布作品,落库(upsert)。"""
     if app_runtime.engine is None:
         raise HTTPException(503, "引擎未就绪")
@@ -419,10 +420,10 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                 "configured_mode": (transport["configured_mode"]
                                     if transport else effective_mode)}
 
-    if not async_mode:
-        return await _execute_sync()
-
-    task_key = f"works_sync:{account_id}"
+    prefix = f"works_sync:{account_id}:"
+    if any(row["status"] == "running" for row in progress_hub.active_by_prefix(prefix).values()):
+        raise HTTPException(409, "该账号正在同步作品")
+    task_key = prefix + uuid.uuid4().hex
     progress_hub.upsert(
         task_key,
         immediate=True,
@@ -528,7 +529,7 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
     bg_task = asyncio.create_task(_bg_works_sync())
     app_runtime._background_tasks.add(bg_task)
     bg_task.add_done_callback(lambda t: app_runtime._background_tasks.discard(t))
-    return {"ok": True, "queued": True, "async": True, "task_key": task_key}
+    return {"ok": True, "queued": True, "task_key": task_key}
 
 
 # ─────────── 本账号数据分析(粉丝/作品/互动趋势 + 单篇作品表)───────────
